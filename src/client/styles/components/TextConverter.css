@@ -137,6 +137,25 @@
   margin-bottom: 12px;
 }
 
+/* 按钮行改为网格：同一行按钮等宽，文字过长时换行而不是被裁切；加 .text-converter 前缀避免被 JSONFormatter.css 的同名规则覆盖 */
+.text-converter .button-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.text-converter .button-row.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.text-converter .button-row>button {
+  min-width: 0;
+  padding: 11px 12px;
+  line-height: 1.35;
+  white-space: normal;
+  text-align: center;
+}
+
 .btn-green,
 .btn-orange,
 .btn-blue,
@@ -189,20 +208,20 @@
   z-index: 0;
 }
 
-.btn-green > *,
-.btn-orange > *,
-.btn-blue > *,
-.btn-red > * {
+.btn-green>*,
+.btn-orange>*,
+.btn-blue>*,
+.btn-red>* {
   position: relative;
   z-index: 2;
 }
 
 .btn-green {
-  background: 
+  background:
     linear-gradient(135deg, var(--primary-color) 0%, #7c3aed 40%, #9333ea 60%, var(--secondary-color) 100%),
     linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, transparent 100%);
   color: white;
-  box-shadow: 
+  box-shadow:
     0 2px 8px rgba(99, 102, 241, 0.25),
     0 1px 3px rgba(139, 92, 246, 0.2),
     inset 0 1px 0 rgba(255, 255, 255, 0.25),
@@ -219,7 +238,7 @@
   left: 0;
   right: 0;
   bottom: 0;
-  background: 
+  background:
     linear-gradient(135deg, rgba(255, 255, 255, 0.2) 0%, transparent 30%, transparent 70%, rgba(255, 255, 255, 0.05) 100%),
     radial-gradient(ellipse at 30% 20%, rgba(255, 255, 255, 0.15) 0%, transparent 60%),
     radial-gradient(ellipse at 70% 80%, rgba(255, 255, 255, 0.08) 0%, transparent 60%);
@@ -235,11 +254,11 @@
 }
 
 .btn-green:hover {
-  background: 
+  background:
     linear-gradient(135deg, var(--primary-hover) 0%, #6d28d9 40%, #7e22ce 60%, var(--secondary-color) 100%),
     linear-gradient(180deg, rgba(255, 255, 255, 0.15) 0%, transparent 100%);
   transform: translateY(-2px);
-  box-shadow: 
+  box-shadow:
     0 6px 16px rgba(99, 102, 241, 0.35),
     0 3px 6px rgba(139, 92, 246, 0.25),
     inset 0 1px 0 rgba(255, 255, 255, 0.35),
@@ -251,11 +270,11 @@
 
 .btn-green:active {
   transform: translateY(0) scale(0.98);
-  box-shadow: 
+  box-shadow:
     0 1px 3px rgba(99, 102, 241, 0.25),
     inset 0 2px 6px rgba(0, 0, 0, 0.15),
     inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  background: 
+  background:
     linear-gradient(135deg, #4f46e5 0%, #5b21b6 40%, #6d28d9 60%, #7c3aed 100%),
     linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, transparent 100%);
 }
@@ -452,6 +471,15 @@
     margin-bottom: 8px;
   }
 
+  .text-converter .button-row,
+  .text-converter .button-row.cols-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .text-converter .button-row>button {
+    padding: 9px 8px;
+  }
+
   .btn-green,
   .btn-orange,
   .btn-blue,
@@ -497,4 +525,3 @@
     font-size: 13px;
   }
 }
-

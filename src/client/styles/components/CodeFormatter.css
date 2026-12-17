@@ -1,0 +1,72 @@
+/* 代码格式化：语言切换与补充样式，其余样式复用 JSONFormatter.css */
+.code-formatter .language-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.code-formatter .language-tab {
+  padding: 8px 20px;
+  border: 1.5px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.code-formatter .language-tab:hover {
+  border-color: var(--primary-color);
+  color: var(--primary-color);
+}
+
+.code-formatter .language-tab.active {
+  border-color: var(--primary-color);
+  background: var(--primary-color);
+  color: #fff;
+}
+
+.code-formatter .code-error-message {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', 'Consolas', monospace;
+}
+
+.code-formatter .code-output {
+  tab-size: 4;
+  white-space: pre;
+}
+
+.code-formatter .text-input {
+  tab-size: 4;
+}
+
+.code-formatter .settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+}
+
+.code-formatter .settings-note {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.code-formatter .output-actions {
+  display: flex;
+  gap: 8px;
+}
+
+@media (max-width: 768px) {
+  .code-formatter .language-tab {
+    flex: 1;
+  }
+
+  .code-formatter .settings-row {
+    flex-direction: column;
+    gap: 12px;
+  }
+}

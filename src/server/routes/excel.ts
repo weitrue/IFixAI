@@ -3,6 +3,10 @@ import { v4 as uuidv4 } from 'uuid';
 import ExcelJS from 'exceljs';
 import { chatWithAgent, AgentType } from '../services/ai-agents';
 
+// exceljs 4.x 把全局 Buffer 声明成 ArrayBuffer 的子接口，和新版 @types/node 的 Buffer 类型冲突；运行时接受 Node Buffer
+type XlsxInput = Parameters<ExcelJS.Xlsx['load']>[0];
+const toXlsxInput = (data: Parameters<typeof Buffer.from>[0]): XlsxInput => Buffer.from(data) as unknown as XlsxInput;
+
 const router = express.Router();
 
 // Create Excel file with AI assistance
@@ -77,7 +81,7 @@ router.post('/analyze', async (req: Request, res: Response) => {
 
     // Parse Excel
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(Buffer.from(fileBuffer));
+    await workbook.xlsx.load(toXlsxInput(fileBuffer));
 
     // Extract data
     const data: any = {};
@@ -121,7 +125,7 @@ router.post('/beautify', async (req: Request, res: Response) => {
 
     // Parse Excel
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(Buffer.from(fileBuffer));
+    await workbook.xlsx.load(toXlsxInput(fileBuffer));
 
     // Extract current structure
     const structure: any = {};

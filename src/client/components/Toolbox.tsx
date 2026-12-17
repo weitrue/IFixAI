@@ -1,14 +1,38 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { readUrlChoice, writeUrlParam } from '../utils/urlState';
 import TextConverter from './toolbox/TextConverter';
 import JSONFormatter from './toolbox/JSONFormatter';
+import CodeFormatter from './toolbox/CodeFormatter';
+import ImageStudio from './toolbox/ImageStudio';
+import ImageToVideo from './toolbox/ImageToVideo';
+import VideoResolver from './toolbox/VideoResolver';
 import '../styles/components/Toolbox.css';
 
 interface ToolboxProps {
   onClose: () => void;
 }
 
+// 已经有页面的工具；地址栏里的 tool 参数只接受这些值
+const IMPLEMENTED_TOOLS = ['text-converter', 'json-formatter', 'code-formatter', 'image-processor', 'image-to-video', 'video-resolver'] as const;
+
 const Toolbox: React.FC<ToolboxProps> = ({ onClose }) => {
-  const [selectedTool, setSelectedTool] = useState<string | null>(null);
+  const [selectedTool, setSelectedTool] = useState<string | null>(() => readUrlChoice('tool', IMPLEMENTED_TOOLS));
+
+  // 选中的工具写进地址栏，刷新后停留在当前工具；回到工具列表时移除
+  useEffect(() => {
+    writeUrlParam('tool', selectedTool);
+    // mode、lang 分别属于图片处理和代码格式化，其他情况下残留的值没有意义
+    if (selectedTool !== 'image-processor') writeUrlParam('mode', null);
+    if (selectedTool !== 'code-formatter') writeUrlParam('lang', null);
+  }, [selectedTool]);
+
+  // 离开工具箱（关闭、切到对话等）时清掉 tool 参数
+  useEffect(
+    () => () => {
+      writeUrlParam('tool', null);
+    },
+    []
+  );
 
   const tools = [
     {
@@ -33,19 +57,19 @@ const Toolbox: React.FC<ToolboxProps> = ({ onClose }) => {
       id: 'image-processor',
       name: '图片处理',
       icon: '🖼️',
-      description: '图片压缩、格式转换',
+      description: '压缩、格式转换、裁剪、多图拼图',
     },
     {
-      id: 'data-analyzer',
-      name: '数据分析',
-      icon: '📊',
-      description: '数据可视化和分析工具',
+      id: 'image-to-video',
+      name: '图片转视频',
+      icon: '🎬',
+      description: '多张图片合成短视频，适合漫画、相册',
     },
     {
-      id: 'api-tester',
-      name: 'API 测试',
-      icon: '🔌',
-      description: '测试和调试 API 接口',
+      id: 'video-resolver',
+      name: '视频地址解析',
+      icon: '🔗',
+      description: '粘贴抖音分享链接，解析视频直链',
     },
   ];
 
@@ -101,6 +125,102 @@ const Toolbox: React.FC<ToolboxProps> = ({ onClose }) => {
         </div>
         <div className="toolbox-tool-content">
           <JSONFormatter />
+        </div>
+      </div>
+    );
+  }
+
+  if (selectedTool === 'code-formatter') {
+    return (
+      <div className="toolbox">
+        <div className="toolbox-header">
+          <button className="back-button" onClick={handleBack}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+            <span>返回</span>
+          </button>
+          <button className="close-button" onClick={onClose}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+        <div className="toolbox-tool-content">
+          <CodeFormatter />
+        </div>
+      </div>
+    );
+  }
+
+  if (selectedTool === 'image-processor') {
+    return (
+      <div className="toolbox">
+        <div className="toolbox-header">
+          <button className="back-button" onClick={handleBack}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+            <span>返回</span>
+          </button>
+          <button className="close-button" onClick={onClose}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+        <div className="toolbox-tool-content">
+          <ImageStudio />
+        </div>
+      </div>
+    );
+  }
+
+  if (selectedTool === 'image-to-video') {
+    return (
+      <div className="toolbox">
+        <div className="toolbox-header">
+          <button className="back-button" onClick={handleBack}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+            <span>返回</span>
+          </button>
+          <button className="close-button" onClick={onClose}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+        <div className="toolbox-tool-content">
+          <ImageToVideo />
+        </div>
+      </div>
+    );
+  }
+
+  if (selectedTool === 'video-resolver') {
+    return (
+      <div className="toolbox">
+        <div className="toolbox-header">
+          <button className="back-button" onClick={handleBack}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+            <span>返回</span>
+          </button>
+          <button className="close-button" onClick={onClose}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+        <div className="toolbox-tool-content">
+          <VideoResolver />
         </div>
       </div>
     );

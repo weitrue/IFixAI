@@ -37,3 +37,7 @@ lerna-debug.log*
 
 # OS
 Thumbs.db
+# 浏览器本地配音模型（npm run tts:fetch 下载，约 130 MB）
+/src/client/public/tts/runtime/
+/src/client/public/tts/kokoro-zh-v1_1/
+/src/client/public/tts/manifest.json

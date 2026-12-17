@@ -1,11 +1,12 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { videoResolverPlugin } from './src/services/video-resolver/vite-plugin';
 
 // https://vitejs.dev/config/
 export default defineConfig({
   root: path.resolve(__dirname, 'src/client'),
-  plugins: [react()],
+  plugins: [react(), videoResolverPlugin()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src/client'),

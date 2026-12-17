@@ -209,7 +209,7 @@ const TextConverter: React.FC = () => {
         <div className="buttons-section">
           <div className="button-group">
             <h3 className="button-group-title">大小写转换</h3>
-            <div className="button-row">
+            <div className="button-row cols-3">
               <button className="btn-green" onClick={convertToUpperCase}>全大写 AB</button>
               <button className="btn-green" onClick={convertToLowerCase}>全小写 ab</button>
               <button className="btn-green" onClick={convertToFirstLetterUpper}>首字母大写 Aa Bb</button>
