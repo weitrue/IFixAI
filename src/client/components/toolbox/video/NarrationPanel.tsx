@@ -1,10 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import RangeField from '../RangeField';
 import SegmentedControl, { SegmentedOption } from '../SegmentedControl';
+import AIRewrite, { AIRewriteFn } from './AIRewrite';
 import { AudioClip, Recording, auditionClip, startRecording, stopAudition } from './audio';
+import { CB_DOCS_URL, CbState, MAX_REFERENCE_MB, cbSupportsChinese, resolveCbVoice } from './chatterbox';
 import { Icon } from './icons';
-import { MAX_NARRATION_CHARS, Narration, NarrationSource, Shot, formatSeconds, narrationStale } from './model';
+import { MAX_NARRATION_CHARS, Narration, NarrationSource, Shot, TtsEngine, formatSeconds, narrationStale } from './model';
 import { EngineState, MODEL_SIZE_HINT, ZH_VOICES } from './tts';
+
+// 试听或生成时用到的声音：引擎、Kokoro 音色、Chatterbox 音色和语速
+export interface VoiceSpec {
+  engine: TtsEngine;
+  voice: number;
+  cbVoice: string;
+  speed: number;
+}
 
 // 编辑器提供给旁白面板的能力：音频库、AI 配音队列、录音与上传入库
 export interface NarrationApi {
@@ -16,9 +26,13 @@ export interface NarrationApi {
   generate: (shotIds: string[]) => void;
   cancelBatch: () => void;
   loadEngine: () => void;
-  previewVoice: (sid: number, speed: number) => Promise<void>;
+  previewVoice: (spec: VoiceSpec) => Promise<void>;
+  cb: CbState; // Chatterbox 本地服务的连接状态与音色
+  connectCb: (url?: string) => void;
+  uploadReference: (file: File) => Promise<string>;
   attachBlob: (shotId: string, blob: Blob, source: 'record' | 'upload', fileName: string) => Promise<void>;
   removeAudio: (shotId: string) => void;
+  aiRewrite: AIRewriteFn; // AI 写旁白 / 改写旁白
 }
 
 export type NarrationPatch = Partial<Narration>;
@@ -122,6 +136,180 @@ export const EngineNotice: React.FC<{ engine: EngineState; onLoad: () => void }>
   );
 };
 
+const ENGINE_OPTIONS: SegmentedOption<TtsEngine>[] = [
+  { value: 'kokoro', label: 'Kokoro（离线）' },
+  { value: 'chatterbox', label: 'Chatterbox（本地服务）' },
+];
+
+const CB_MODEL_LABEL: Record<string, string> = { multilingual: '多语言', original: '英文原版', turbo: 'Turbo（英文）' };
+
+interface ChatterboxPickerProps {
+  cbVoice: string;
+  api: NarrationApi;
+  previewing: boolean;
+  onPick: (id: string) => void;
+  onPreview: () => void;
+}
+
+// Chatterbox：连接本机服务、选择预设音色或上传参考音频克隆自己的声音
+const ChatterboxPicker: React.FC<ChatterboxPickerProps> = ({ cbVoice, api, previewing, onPick, onPreview }) => {
+  const { cb } = api;
+  const [url, setUrl] = useState(cb.baseUrl);
+  const [editing, setEditing] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (cb.status === 'idle') api.connectCb();
+  }, [cb.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => setUrl(cb.baseUrl), [cb.baseUrl]);
+
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadError('');
+    setUploading(true);
+    try {
+      onPick(await api.uploadReference(file));
+    } catch (e) {
+      setUploadError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const connectRow = (
+    <div className="vm-cb-conn">
+      <input
+        className="vm-input"
+        value={url}
+        aria-label="Chatterbox 服务地址"
+        placeholder="http://localhost:8004"
+        spellCheck={false}
+        onChange={(e) => setUrl(e.target.value)}
+        onKeyDown={(e) => e.key === 'Enter' && api.connectCb(url)}
+      />
+      <button type="button" className="ghost-btn" onClick={() => api.connectCb(url)}>
+        连接
+      </button>
+    </div>
+  );
+
+  if (cb.status === 'checking') {
+    return (
+      <div className="vm-engine">
+        <span className="vm-engine-row">
+          <span className="dz-spinner vm-spin" aria-hidden="true" />
+          正在连接 Chatterbox 服务…
+        </span>
+      </div>
+    );
+  }
+
+  if (cb.status !== 'ready') {
+    return (
+      <div className={`vm-engine ${cb.status === 'error' ? 'error' : ''}`}>
+        <span>{cb.status === 'error' ? cb.error : '需要先在本机运行 Chatterbox 服务，文字只会发送到下面这个地址。'}</span>
+        {connectRow}
+        <a className="vm-link vm-link-left" href={CB_DOCS_URL} target="_blank" rel="noreferrer noopener">
+          还没有服务？查看安装说明
+        </a>
+      </div>
+    );
+  }
+
+  const value = resolveCbVoice(cbVoice, cb.voices);
+  const predefined = cb.voices.filter((v) => v.kind === 'predefined');
+  const clones = cb.voices.filter((v) => v.kind === 'clone');
+  return (
+    <div className="vm-cb">
+      {!cbSupportsChinese(cb) && (
+        <div className="vm-error">服务当前加载的是{CB_MODEL_LABEL[cb.modelType] ?? cb.modelType}模型，不支持中文。请在服务的网页界面把引擎切换到 Multilingual。</div>
+      )}
+      {cb.voices.length === 0 ? (
+        <div className="rf-hint">服务里还没有音色：上传一段参考音频，或在服务的 voices 目录放入音色文件。</div>
+      ) : (
+        <div className="vm-voice">
+          <select className="vm-select" value={value} aria-label="Chatterbox 音色" onChange={(e) => onPick(e.target.value)}>
+            {predefined.length > 0 && (
+              <optgroup label={`预设音色（${predefined.length}）`}>
+                {predefined.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {clones.length > 0 && (
+              <optgroup label={`我的参考音色（${clones.length}）`}>
+                {clones.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+          <button type="button" className="ghost-btn vm-voice-try" disabled={previewing} onClick={onPreview} title="用一句示例试听这个音色">
+            {previewing ? <span className="dz-spinner vm-spin" aria-hidden="true" /> : <Icon name="volume" size={16} />}
+            试听
+          </button>
+        </div>
+      )}
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".wav,.mp3,audio/wav,audio/mpeg"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          void upload(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <button type="button" className="ghost-btn vm-block-btn" disabled={uploading} onClick={() => fileRef.current?.click()}>
+        {uploading ? <span className="dz-spinner vm-spin" aria-hidden="true" /> : <Icon name="upload" size={16} />}
+        上传参考音频，克隆这个声音
+      </button>
+      <div className="rf-hint">建议 5～15 秒、安静环境下单人说话的 wav 或 mp3（不超过 {MAX_REFERENCE_MB} MB）。只克隆你自己或已获得授权的声音。</div>
+      {uploadError && <div className="vm-error">{uploadError}</div>}
+      <div className="vm-cb-status">
+        <span>
+          已连接 · {CB_MODEL_LABEL[cb.modelType] ?? cb.modelType} · {cb.device || '本机'}
+        </span>
+        <button type="button" className="vm-link" onClick={() => setEditing((v) => !v)}>
+          {editing ? '收起' : '更换地址'}
+        </button>
+      </div>
+      {editing && connectRow}
+    </div>
+  );
+};
+
+interface VoiceSelectorProps {
+  spec: Pick<VoiceSpec, 'engine' | 'voice' | 'cbVoice'>;
+  api: NarrationApi;
+  previewing: boolean;
+  onPatch: (patch: { engine?: TtsEngine; voice?: number; cbVoice?: string }) => void;
+  onPreview: () => void;
+}
+
+/*VoiceSelector
+ *@Description: 选择配音引擎和音色: Kokoro(浏览器离线, 100 个中文音色) 或 Chatterbox(本机服务, 预设音色或克隆参考音频)
+ */
+export const VoiceSelector: React.FC<VoiceSelectorProps> = ({ spec, api, previewing, onPatch, onPreview }) => (
+  <div className="vm-voicesel">
+    <SegmentedControl size="sm" ariaLabel="配音引擎" value={spec.engine} options={ENGINE_OPTIONS} onChange={(engine) => onPatch({ engine })} />
+    {spec.engine === 'kokoro' ? (
+      <>
+        <EngineNotice engine={api.engine} onLoad={api.loadEngine} />
+        <VoicePicker value={spec.voice} onChange={(sid) => onPatch({ voice: sid })} previewing={previewing} onPreview={onPreview} />
+      </>
+    ) : (
+      <ChatterboxPicker cbVoice={spec.cbVoice} api={api} previewing={previewing} onPick={(id) => onPatch({ cbVoice: id })} onPreview={onPreview} />
+    )}
+  </div>
+);
 // 录音：开始后显示电平和计时，停止后交给编辑器解码入库
 const Recorder: React.FC<{ onDone: (blob: Blob) => Promise<void>; disabled: boolean }> = ({ onDone, disabled }) => {
   const [rec, setRec] = useState<Recording | null>(null);
@@ -232,6 +420,7 @@ export const NarrationPanel: React.FC<NarrationPanelProps> = ({ shot, api, onPat
   const [playing, setPlaying] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [uploadError, setUploadError] = useState('');
+  const [aiOpen, setAiOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => () => stopAudition(), []);
@@ -250,7 +439,7 @@ export const NarrationPanel: React.FC<NarrationPanelProps> = ({ shot, api, onPat
   const preview = async () => {
     setPreviewing(true);
     try {
-      await api.previewVoice(n.voice, n.speed);
+      await api.previewVoice(n);
     } finally {
       setPreviewing(false);
     }
@@ -266,8 +455,10 @@ export const NarrationPanel: React.FC<NarrationPanelProps> = ({ shot, api, onPat
     }
   };
 
-  const canGenerate = n.text.trim().length > 0 && !busy && api.engine.status !== 'loading';
-  const generateLabel = busy ? '正在生成…' : clip && n.source === 'tts' ? (stale ? '重新生成配音' : '已是最新，再生成一次') : '生成配音';
+  const engineLoading = n.engine === 'kokoro' ? api.engine.status === 'loading' : api.cb.status === 'checking';
+  const canGenerate = n.text.trim().length > 0 && !busy && !engineLoading;
+  const generateLabel = busy ? '正在生成…' : stale ? '更新配音' : '生成配音';
+  const needsGenerate = !clip || stale;
 
   return (
     <>
@@ -275,9 +466,15 @@ export const NarrationPanel: React.FC<NarrationPanelProps> = ({ shot, api, onPat
       <div className="vm-field">
         <span className="vm-label vm-label-row">
           旁白文字
-          <em>
-            {n.text.length} / {MAX_NARRATION_CHARS}
-          </em>
+          <span className="vm-label-tail">
+            <button type="button" className={`vm-ai-btn${aiOpen ? ' on' : ''}`} aria-expanded={aiOpen} onClick={() => setAiOpen((v) => !v)}>
+              <Icon name="sparkle" size={13} />
+              {n.text.trim() ? 'AI 改写' : 'AI 写旁白'}
+            </button>
+            <em>
+              {n.text.length} / {MAX_NARRATION_CHARS}
+            </em>
+          </span>
         </span>
         <textarea
           className="vm-textarea"
@@ -287,14 +484,23 @@ export const NarrationPanel: React.FC<NarrationPanelProps> = ({ shot, api, onPat
           value={n.text}
           onChange={(e) => onPatch({ text: e.target.value }, `narration-text-${shot.id}`)}
         />
+        {aiOpen && (
+          <AIRewrite
+            shotId={shot.id}
+            text={n.text}
+            canSendImage={shot.kind === 'image'}
+            rewrite={api.aiRewrite}
+            onPick={(text) => onPatch({ text })}
+            onClose={() => setAiOpen(false)}
+          />
+        )}
       </div>
 
       {n.source === 'tts' && (
         <>
-          <EngineNotice engine={api.engine} onLoad={api.loadEngine} />
           <div className="vm-field">
             <span className="vm-label">音色</span>
-            <VoicePicker value={n.voice} onChange={(sid) => onPatch({ voice: sid })} onPreview={() => void preview()} previewing={previewing} />
+            <VoiceSelector spec={n} api={api} previewing={previewing} onPatch={onPatch} onPreview={() => void preview()} />
           </div>
           <RangeField
             label="语速"
@@ -305,10 +511,12 @@ export const NarrationPanel: React.FC<NarrationPanelProps> = ({ shot, api, onPat
             unit="%"
             onChange={(v) => onPatch({ speed: v / 100 }, `narration-speed-${shot.id}`)}
           />
-          <button type="button" className={`vm-gen ${stale || !clip ? 'primary' : ''}`} disabled={!canGenerate} onClick={() => api.generate([shot.id])}>
-            {busy ? <span className="dz-spinner vm-spin" aria-hidden="true" /> : <Icon name="sparkle" size={16} />}
-            {generateLabel}
-          </button>
+          {(needsGenerate || (busy && !clip)) && (
+            <button type="button" className="vm-gen primary" disabled={!canGenerate} onClick={() => api.generate([shot.id])}>
+              {busy ? <span className="dz-spinner vm-spin" aria-hidden="true" /> : <Icon name="sparkle" size={16} />}
+              {generateLabel}
+            </button>
+          )}
           {!n.text.trim() && <div className="rf-hint">先输入旁白文字再生成。</div>}
         </>
       )}
@@ -336,7 +544,16 @@ export const NarrationPanel: React.FC<NarrationPanelProps> = ({ shot, api, onPat
         </>
       )}
 
-      {error && <div className="vm-error">{error}</div>}
+      {error && (
+        <div className="vm-error vm-error-row">
+          <span>{error}</span>
+          {n.source === 'tts' && n.text.trim() && (
+            <button type="button" className="vm-link" disabled={!canGenerate} onClick={() => api.generate([shot.id])}>
+              重试
+            </button>
+          )}
+        </div>
+      )}
 
       {clip && (
         <div className={`vm-clipcard ${stale ? 'stale' : ''}`}>
@@ -348,12 +565,17 @@ export const NarrationPanel: React.FC<NarrationPanelProps> = ({ shot, api, onPat
             <strong>{formatSeconds(clip.duration)}</strong>
             <span>{n.fileName || (n.source === 'tts' ? 'AI 配音' : '旁白')}</span>
           </span>
+          {n.source === 'tts' && (
+            <button type="button" className="vm-icon-btn" aria-label="重新生成配音" title="重新生成配音" disabled={!canGenerate} onClick={() => api.generate([shot.id])}>
+              {busy ? <span className="dz-spinner vm-spin" aria-hidden="true" /> : <Icon name="refresh" size={16} />}
+            </button>
+          )}
           <button type="button" className="vm-icon-btn danger" aria-label="删除旁白音频" title="删除旁白音频" onClick={() => api.removeAudio(shot.id)}>
             <Icon name="trash" size={16} />
           </button>
         </div>
       )}
-      {clip && stale && <div className="rf-hint vm-hint-warn">文字、音色或语速改过了，当前音频是旧的，点「重新生成配音」更新。</div>}
+      {clip && stale && <div className="rf-hint vm-hint-warn">文字、音色或语速改过了，当前音频是旧的，点「更新配音」或右侧的刷新按钮。</div>}
 
       {clip && (
         <RangeField label="旁白音量" value={Math.round(n.volume * 100)} min={0} max={150} step={5} unit="%" onChange={(v) => onPatch({ volume: v / 100 }, `narration-vol-${shot.id}`)} />
@@ -380,21 +602,21 @@ interface BatchNarrationProps {
 
 export const BatchNarrationPanel: React.FC<BatchNarrationProps> = ({ shots, api, onPatch }) => {
   const [previewing, setPreviewing] = useState(false);
-  const voice = shots[0].narration.voice; // 选中镜头音色不一致时，以第一个为准，修改后统一
+  const first = shots[0].narration; // 选中镜头的声音不一致时，以第一个为准，修改后统一
   const withText = shots.filter((s) => s.narration.text.trim());
   const speed = shots[0].narration.speed;
   return (
     <>
-      <EngineNotice engine={api.engine} onLoad={api.loadEngine} />
       <div className="vm-field">
         <span className="vm-label">统一音色</span>
-        <VoicePicker
-          value={voice}
-          onChange={(sid) => onPatch({ voice: sid, source: 'tts' })}
+        <VoiceSelector
+          spec={first}
+          api={api}
           previewing={previewing}
+          onPatch={(patch) => onPatch({ ...patch, source: 'tts' })}
           onPreview={() => {
             setPreviewing(true);
-            void api.previewVoice(voice, speed).finally(() => setPreviewing(false));
+            void api.previewVoice({ ...first, speed }).finally(() => setPreviewing(false));
           }}
         />
       </div>

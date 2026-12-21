@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api } from '../../utils/api';
 import '../../styles/components/VideoResolver.css';
 
 // 与服务端 src/services/video-resolver/douyin.ts 的 ResolvedMedia 一致
@@ -122,7 +121,7 @@ const VideoResolver: React.FC = () => {
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(api('/api/video/resolve'), {
+      const res = await fetch('/api/video/resolve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: input }),

@@ -1,11 +1,11 @@
 import React from 'react';
-import { Conversation } from '../types';
+import { AgentType, Conversation, DEFAULT_AGENT } from '../types';
 import '../styles/components/Sidebar.css';
 
 interface SidebarProps {
   conversations: Conversation[];
   currentConversation: Conversation | null;
-  onNewConversation: (agentType: 'gemini' | 'claude' | 'qwen' | 'gpt' | 'cursor') => void;
+  onNewConversation: (agentType: AgentType) => void;
   onSelectConversation: (conversation: Conversation) => void;
   onDeleteConversation: (id: string) => void;
   onOpenSettings: () => void;
@@ -36,8 +36,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   onGoHome,
 }) => {
   const handleNewConversation = () => {
-    // Default to Cursor for new conversations
-    onNewConversation('cursor');
+    // 新会话默认使用 DeepSeek
+    onNewConversation(DEFAULT_AGENT);
   };
 
   const formatDate = (timestamp: number) => {

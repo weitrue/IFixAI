@@ -15,7 +15,10 @@ import {
 } from './video/audio';
 import { ExportCancelledError, ExportMethod, ExportResult, VideoQuality, detectExportMethod, exportVideo } from './video/encode';
 import { Icon } from './video/icons';
-import { NarrationApi } from './video/NarrationPanel';
+import { CbState, cbState, connectCb, subscribeCb, synthesizeCb, uploadCbReference } from './video/chatterbox';
+import { NarrationApi, VoiceSpec } from './video/NarrationPanel';
+import { ApplyParts, StoryboardResp, applyStoryboardPlan, cropToDataUrl, requestRewrite } from './video/aiAssist';
+import AIStoryboard, { AIShotInfo } from './video/AIStoryboard';
 import { EngineState, VOICE_SAMPLE_TEXT, engineState, ensureEngine, subscribeEngine, synthesize } from './video/tts';
 import {
   CardInspector,
@@ -47,6 +50,7 @@ import {
   fitNarratedDurations,
   formatDuration,
   isImageShot,
+  isTallPanel,
   itemIndexAt,
   makeCard,
   makeImageShots,
@@ -56,12 +60,16 @@ import {
   narrationStale,
   newId,
   outputSize,
+  scrollDuration,
   settledTime,
   templateOf,
 } from './video/model';
+import { NarrationRow, NarrationStats, RowStatus } from './video/NarrationList';
 import PanelEditor from './video/PanelEditor';
 import { detectPanels } from './video/panels';
-import { RenderScene, drawFrame } from './video/render';
+import { RenderScene, drawFrame, shotThumb } from './video/render';
+import ScriptImport, { ScriptShotInfo } from './video/ScriptImport';
+import { ScriptRow } from './video/script';
 import Timeline, { FocusSection, SelectMode } from './video/Timeline';
 import '../../styles/components/ImageToVideo.css';
 
@@ -257,9 +265,12 @@ const ImageToVideo: React.FC = () => {
   // 旁白：音频库与 AI 配音状态（音频不进撤销历史，撤销只改变镜头引用的音频）
   const [clips, setClips] = useState<Map<string, AudioClip>>(() => new Map());
   const [engine, setEngine] = useState<EngineState>(engineState);
+  const [cb, setCb] = useState<CbState>(cbState);
   const [busy, setBusy] = useState<Set<string>>(() => new Set());
   const [narrationErrors, setNarrationErrors] = useState<Map<string, string>>(() => new Map());
   const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
+  const [scriptOpen, setScriptOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const clipsRef = useRef<Map<string, AudioClip>>(clips);
   const batchCancelRef = useRef(false);
   const voicePreviewRef = useRef<Map<string, AudioClip>>(new Map());
@@ -289,6 +300,7 @@ const ImageToVideo: React.FC = () => {
   const spans = useMemo(() => narrationSpans(timeline, (id) => clips.get(id)?.duration), [timeline, clips]);
 
   useEffect(() => subscribeEngine(setEngine), []);
+  useEffect(() => subscribeCb(setCb), []);
 
   const addClip = useCallback((clip: AudioClip) => {
     const next = new Map(clipsRef.current);
@@ -684,9 +696,14 @@ const ImageToVideo: React.FC = () => {
           if (!shot || !text) throw new Error('旁白文字为空');
           const n = shot.narration;
           const key = narrationKey(n);
-          const res = await synthesize({ text, sid: n.voice, speed: n.speed });
-          if (res.samples.length === 0) throw new Error('没有合成出声音，请检查文字内容');
-          const clip = clipFromSamples(newId('aud'), res.samples, res.sampleRate);
+          let clip: AudioClip;
+          if (n.engine === 'chatterbox') {
+            clip = await clipFromBlob(newId('aud'), await synthesizeCb({ text, voiceId: n.cbVoice, speed: n.speed }));
+          } else {
+            const res = await synthesize({ text, sid: n.voice, speed: n.speed });
+            if (res.samples.length === 0) throw new Error('没有合成出声音，请检查文字内容');
+            clip = clipFromSamples(newId('aud'), res.samples, res.sampleRate);
+          }
           addClip(clip);
           patchNarration(id, { audioId: clip.id, audioKey: key, source: 'tts', fileName: '' });
           setShotError(id, null);
@@ -720,12 +737,16 @@ const ImageToVideo: React.FC = () => {
     [busy, addClip, patchNarration, setShotError, showNotice]
   );
 
-  const previewVoice = useCallback(async (sid: number, speed: number) => {
-    const key = `${sid}|${speed.toFixed(2)}`;
+  const previewVoice = useCallback(async (spec: VoiceSpec) => {
+    const key = spec.engine === 'chatterbox' ? `cb|${spec.cbVoice}|${spec.speed.toFixed(2)}` : `${spec.voice}|${spec.speed.toFixed(2)}`;
     let clip = voicePreviewRef.current.get(key);
     if (!clip) {
-      const res = await synthesize({ text: VOICE_SAMPLE_TEXT, sid, speed });
-      clip = clipFromSamples(`preview-${key}`, res.samples, res.sampleRate);
+      if (spec.engine === 'chatterbox') {
+        clip = await clipFromBlob(`preview-${key}`, await synthesizeCb({ text: VOICE_SAMPLE_TEXT, voiceId: spec.cbVoice, speed: spec.speed }));
+      } else {
+        const res = await synthesize({ text: VOICE_SAMPLE_TEXT, sid: spec.voice, speed: spec.speed });
+        clip = clipFromSamples(`preview-${key}`, res.samples, res.sampleRate);
+      }
       voicePreviewRef.current.set(key, clip);
     }
     auditionClip(clip);
@@ -752,27 +773,162 @@ const ImageToVideo: React.FC = () => {
       batchCancelRef.current = true;
     },
     loadEngine,
-    previewVoice: (sid, speed) => previewVoice(sid, speed).catch((error) => showNotice({ type: 'error', text: `试听失败：${toMessage(error)}` })),
+    previewVoice: (spec) => previewVoice(spec).catch((error) => showNotice({ type: 'error', text: `试听失败：${toMessage(error)}` })),
+    cb,
+    connectCb: (url) => void connectCb(url),
+    uploadReference: uploadCbReference,
     attachBlob,
     removeAudio: (shotId) => {
       stopAudition();
       patchNarration(shotId, { audioId: null, audioKey: '', fileName: '' });
     },
+    aiRewrite: (shotId, mode, includeImage, signal) => {
+      // 上下文取请求时的最新文档：前后镜头的旁白和视频标题，帮助 AI 写得连贯
+      const { shots, settings: s } = docRef.current;
+      const i = shots.findIndex((x) => x.id === shotId);
+      const shot = shots[i];
+      if (!shot) return Promise.reject(new Error('镜头已被删除'));
+      let image = '';
+      if (includeImage && shot.kind === 'image') {
+        const src = imagesRef.current.find((img) => img.id === shot.imageId);
+        if (src) image = cropToDataUrl(src.preview, shot.crop);
+      }
+      return requestRewrite(
+        {
+          mode,
+          text: shot.narration.text,
+          topic: s.title,
+          prev: shots[i - 1]?.narration.text ?? '',
+          next: shots[i + 1]?.narration.text ?? '',
+          image: image || undefined,
+          includeImage: !!image,
+        },
+        signal
+      );
+    },
   };
 
-  const narrationStats = useMemo(() => {
+  const narrationStats = useMemo<NarrationStats>(() => {
     const withText = doc.shots.filter((s) => s.narration.text.trim());
-    const needAudio = withText
-      .filter((s) => s.narration.source === 'tts' && (!s.narration.audioId || !clips.has(s.narration.audioId) || narrationStale(s.narration)))
-      .map((s) => s.id);
-    return { withText: withText.length, needAudio };
-  }, [doc.shots, clips]);
+    const tts = withText.filter((s) => s.narration.source === 'tts');
+    const missing = (s: Shot) => !s.narration.audioId || !clips.has(s.narration.audioId);
+    return {
+      withText: withText.length,
+      imageWithText: withText.filter((s) => s.kind === 'image').length,
+      needAudio: tts.filter((s) => missing(s) || narrationStale(s.narration)).map((s) => s.id),
+      stale: tts.filter((s) => !missing(s) && narrationStale(s.narration)).map((s) => s.id),
+      failed: tts.filter((s) => narrationErrors.has(s.id)).map((s) => s.id),
+      regenAll: tts.map((s) => s.id),
+    };
+  }, [doc.shots, clips, narrationErrors]);
 
-  const applyVoiceToAll = () => {
-    const { voice, speed } = docRef.current.settings;
+  // 项目面板的镜头配音清单：每个镜头一行，状态从文字、音频和生成结果推出来
+  const narrationRows = useMemo<NarrationRow[]>(
+    () =>
+      doc.shots.flatMap((s, i) => {
+        const n = s.narration;
+        const clip = n.audioId ? clips.get(n.audioId) : undefined;
+        const hasText = n.text.trim().length > 0;
+        if (s.kind === 'card' && !hasText && !clip) return [];
+        let status: RowStatus;
+        if (busy.has(s.id)) status = 'busy';
+        else if (n.source !== 'tts') status = 'manual';
+        else if (!hasText) status = 'empty';
+        else if (narrationErrors.has(s.id)) status = 'failed';
+        else if (!clip) status = 'pending';
+        else status = narrationStale(n) ? 'stale' : 'fresh';
+        const image = s.kind === 'image' ? imageMap.get(s.imageId) : undefined;
+        return [
+          {
+            id: s.id,
+            index: i + 1,
+            thumb: image && s.kind === 'image' ? shotThumb(image.preview, s.crop) : '',
+            text: n.text,
+            status,
+            error: narrationErrors.get(s.id),
+            clip,
+            volume: n.volume,
+          },
+        ];
+      }),
+    [doc.shots, clips, busy, narrationErrors, imageMap]
+  );
+
+  const scriptShots = useMemo<ScriptShotInfo[]>(
+    () =>
+      doc.shots.flatMap((s, i) => {
+        if (s.kind !== 'image') return [];
+        const image = imageMap.get(s.imageId);
+        return [{ id: s.id, index: i + 1, thumb: image ? shotThumb(image.preview, s.crop) : '', hasText: s.narration.text.trim().length > 0 }];
+      }),
+    [doc.shots, imageMap]
+  );
+
+  const importScript = (rows: ScriptRow[]) => {
+    const byId = new Map(rows.map((r) => [r.shotId, r.text]));
     commit((d) => ({
       ...d,
-      shots: d.shots.map((s) => (s.narration.source === 'tts' ? { ...s, narration: { ...s.narration, voice, speed } } : s)),
+      shots: d.shots.map((s) => {
+        const text = byId.get(s.id);
+        return text === undefined ? s : { ...s, narration: { ...s.narration, text } };
+      }),
+    }));
+    setScriptOpen(false);
+    showNotice({ type: 'info', text: `已导入 ${rows.length} 段文稿，接下来选好声音就可以生成配音`, undo: true });
+  };
+
+  // AI 制作方案只处理图片镜头，index 是时间轴序号（含片头卡），应用时按序号对回镜头
+  const aiShots = useMemo<AIShotInfo[]>(
+    () =>
+      aiOpen
+        ? doc.shots.flatMap((s, i) => {
+          if (s.kind !== 'image') return [];
+          const image = imageMap.get(s.imageId);
+          return [
+            {
+              index: i + 1,
+              thumb: image ? shotThumb(image.preview, s.crop) : '',
+              narration: s.narration.text,
+              caption: s.caption.text,
+              tall: !!image && isTallPanel(image.full, s.crop, frame),
+            },
+          ];
+        })
+        : [],
+    [aiOpen, doc.shots, imageMap, frame]
+  );
+
+  const aiShotImage = (index: number): string => {
+    const shot = docRef.current.shots[index - 1];
+    if (!shot || shot.kind !== 'image') return '';
+    const image = imagesRef.current.find((img) => img.id === shot.imageId);
+    return image ? cropToDataUrl(image.preview, shot.crop) : '';
+  };
+
+  const applyAIPlan = (plan: StoryboardResp, picked: Set<number>, parts: ApplyParts) => {
+    const secondsPerScreen = secondsPerScreenOf(docRef.current.settings.template);
+    const scrollSeconds = (shot: Shot) => {
+      if (shot.kind !== 'image') return undefined;
+      const image = imagesRef.current.find((img) => img.id === shot.imageId);
+      return image ? scrollDuration(image.full, shot.crop, frame, secondsPerScreen) : undefined;
+    };
+    // 先在更新函数外算好结果，React 重复调用更新函数时结果一致
+    const { doc: next, changed } = applyStoryboardPlan(docRef.current, { plan, picked, parts, scrollSeconds });
+    setAiOpen(false);
+    if (next === docRef.current) {
+      showNotice({ type: 'info', text: 'AI 方案与当前内容一致，没有需要修改的地方' });
+      return;
+    }
+    commit(() => next);
+    const audioHint = parts.narration ? '，改过旁白的镜头需要重新生成配音' : '';
+    showNotice({ type: 'info', text: `已应用 AI 方案到 ${changed} 个镜头${audioHint}`, undo: true });
+  };
+
+  const applyVoiceToAll = () => {
+    const { voice, speed, engine: ttsEngine, cbVoice } = docRef.current.settings;
+    commit((d) => ({
+      ...d,
+      shots: d.shots.map((s) => (s.narration.source === 'tts' ? { ...s, narration: { ...s.narration, voice, speed, engine: ttsEngine, cbVoice } } : s)),
     }));
     showNotice({ type: 'info', text: '已应用到所有 AI 配音镜头，需要重新生成配音才会生效', undo: true });
   };
@@ -853,7 +1009,7 @@ const ImageToVideo: React.FC = () => {
   keyHandlerRef.current = (e: KeyboardEvent) => {
     const target = e.target as HTMLElement | null;
     if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
-    if (splitFor || exportOpen || compact || images.length === 0) return;
+    if (splitFor || exportOpen || aiOpen || compact || images.length === 0) return;
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
     if (mod && key === 'z') {
@@ -1280,7 +1436,12 @@ const ImageToVideo: React.FC = () => {
                   onResplitAll={resplitAll}
                   narration={narrationApi}
                   narrationStats={narrationStats}
+                  narrationRows={narrationRows}
+                  shotCount={scriptShots.length}
                   onApplyVoiceToAll={applyVoiceToAll}
+                  onImportScript={() => setScriptOpen(true)}
+                  onOpenShot={(id) => focusShot(id, 'narration')}
+                  onOpenAI={() => setAiOpen(true)}
                 />
                 <button type="button" className="vm-danger-link" onClick={clearProject}>
                   清空项目，重新开始
@@ -1347,6 +1508,8 @@ const ImageToVideo: React.FC = () => {
         />
       )}
       {exportModal}
+      {scriptOpen && <ScriptImport shots={scriptShots} onApply={importScript} onClose={() => setScriptOpen(false)} />}
+      {aiOpen && <AIStoryboard shots={aiShots} title={settings.title} getImage={aiShotImage} onApply={applyAIPlan} onClose={() => setAiOpen(false)} />}
     </div>
   );
 };

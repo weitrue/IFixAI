@@ -1,5 +1,5 @@
 import React from 'react';
-import { MotionKind, TransitionKind } from './model';
+import { CaptionAnimation, MotionKind, TransitionKind } from './model';
 
 // 编辑器用到的线性图标，统一 24 视口、1.8 线宽
 
@@ -63,6 +63,8 @@ const PATHS = {
   stop: <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none" />,
   sparkle: <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z" />,
   upload: <path d="M12 16V4M7 9l5-5 5 5M5 20h14" />,
+  refresh: <path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5" />,
+  chevronDown: <path d="M6 9l6 6 6-6" />,
   mic: (
     <>
       <rect x="9" y="3" width="6" height="11" rx="3" />
@@ -181,4 +183,38 @@ const TRANSITION_PATHS: Record<TransitionKind, React.ReactNode> = {
 
 export const TransitionIcon: React.FC<IconProps & { transition: TransitionKind }> = ({ transition, size = 22 }) => (
   <svg {...svgProps(size)}>{TRANSITION_PATHS[transition]}</svg>
+);
+
+// 字幕入场动画图标：一条字幕条，加上它出现时的变化
+const CAPTION_ANIMATION_PATHS: Record<CaptionAnimation, React.ReactNode> = {
+  none: <rect x="3.5" y="9" width="17" height="6.5" rx="3.25" />,
+  fade: (
+    <>
+      <rect x="3" y="9" width="11" height="6.5" rx="3.25" />
+      <rect x="10" y="9" width="11" height="6.5" rx="3.25" strokeDasharray="2 2" />
+    </>
+  ),
+  rise: (
+    <>
+      <rect x="3.5" y="5" width="17" height="6.5" rx="3.25" />
+      <path d="M12 20v-5M9.5 17.5L12 15l2.5 2.5" />
+    </>
+  ),
+  bounce: (
+    <>
+      <path d="M12 2.5v3M6.8 4l1.7 2.4M17.2 4l-1.7 2.4" />
+      <rect x="5" y="9.5" width="14" height="6.5" rx="3.25" />
+      <path d="M4 20h16" />
+    </>
+  ),
+  zoom: (
+    <>
+      <rect x="2.5" y="6.5" width="19" height="11" rx="5.5" strokeDasharray="2.2 2" />
+      <rect x="8" y="10.5" width="8" height="3" rx="1.5" />
+    </>
+  ),
+};
+
+export const CaptionAnimationIcon: React.FC<IconProps & { animation: CaptionAnimation }> = ({ animation, size = 22 }) => (
+  <svg {...svgProps(size)}>{CAPTION_ANIMATION_PATHS[animation]}</svg>
 );

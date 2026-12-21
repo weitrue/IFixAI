@@ -93,7 +93,8 @@ const loadRuntime = (base, runtime, wasmBinary) =>
 
 const init = async (base) => {
   const res = await fetch(`${base}manifest.json`, { cache: 'no-cache' });
-  if (!res.ok) throw new Error('未找到配音模型，请先在项目根目录运行 npm run tts:fetch');
+  const missing = !res.ok || /text\/html/i.test(res.headers.get('content-type') || '');
+  if (missing) throw new Error('未找到配音模型，请先在项目根目录运行 npm run tts:fetch 下载模型');
   const manifest = await res.json();
   const total = [...manifest.runtime, ...manifest.files].reduce((s, f) => s + f.size, 0);
   let loaded = 0;

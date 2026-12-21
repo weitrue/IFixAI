@@ -3,9 +3,9 @@ import Sidebar from './components/Sidebar';
 import ChatArea from './components/ChatArea';
 import Settings from './components/Settings';
 import Toolbox from './components/Toolbox';
-import { Conversation, Message } from './types';
+import { AgentType, Conversation, DEFAULT_AGENT, Message } from './types';
 import { ChatWebSocket, WebSocketResponse } from './utils/websocket';
-import { api } from './utils/api';
+import { api, apiFetch, UNAUTHORIZED_EVENT } from './utils/api';
 import { extractData } from './utils/response';
 import './styles/App.css';
 
@@ -13,32 +13,40 @@ function App() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentConversation, setCurrentConversation] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [selectedAgent, setSelectedAgent] = useState<'gemini' | 'claude' | 'qwen' | 'gpt' | 'cursor'>('cursor');
+  const [selectedAgent, setSelectedAgent] = useState<AgentType>(DEFAULT_AGENT);
   const [selectedModel, setSelectedModel] = useState<string>('');
   const [showSettings, setShowSettings] = useState(false);
   const [showToolbox, setShowToolbox] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<'connected' | 'disconnected'>('disconnected');
   const [isMobile, setIsMobile] = useState(false);
+  const [unauthorized, setUnauthorized] = useState(false);
   const [showSidebar, setShowSidebar] = useState(false);
   const wsRef = useRef<ChatWebSocket | null>(null);
   const currentAssistantMessageRef = useRef<Message | null>(null);
 
+  // 服务端要求访问口令（或口令不正确）时显示提示条
+  useEffect(() => {
+    const onUnauthorized = () => setUnauthorized(true);
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
+
   useEffect(() => {
     // Check connection
-    fetch(api('api/health'))
+    apiFetch(api('api/health'))
       .then(() => setConnectionStatus('connected'))
       .catch(() => setConnectionStatus('disconnected'));
 
     // Load conversations and restore from URL
     const initializeApp = async () => {
       const loadedConversations = await loadConversations();
-      
+
       // Check URL parameters
       const urlParams = new URLSearchParams(window.location.search);
       const page = urlParams.get('page');
       const conversationId = urlParams.get('conversation');
-      
+
       // Restore page state (Gems or Settings)
       if (page === 'gems' || page === 'toolbox') {
         setShowToolbox(true);
@@ -62,7 +70,7 @@ function App() {
         } else {
           // Conversation not found, try to load it from API
           try {
-            const response = await fetch(api(`api/conversations/${conversationId}`));
+            const response = await apiFetch(api(`api/conversations/${conversationId}`));
             const result = await response.json();
             const data = extractData(result);
             if (data && data.id) {
@@ -124,7 +132,7 @@ function App() {
 
   const loadConversations = async () => {
     try {
-      const response = await fetch(api('api/conversations'));
+      const response = await apiFetch(api('api/conversations'));
       const result = await response.json();
       const data = extractData(result);
       // Ensure data is an array
@@ -173,7 +181,7 @@ function App() {
 
   const loadMessages = async (conversationId: string) => {
     try {
-      const response = await fetch(api(`api/conversations/${conversationId}`));
+      const response = await apiFetch(api(`api/conversations/${conversationId}`));
       const result = await response.json();
       const data = extractData(result);
       setMessages(data.messages || []);
@@ -190,7 +198,7 @@ function App() {
     const ws = new ChatWebSocket(
       conversationId,
       (response: WebSocketResponse) => {
-        handleWebSocketMessage(response);
+        handleWebSocketMessage(conversationId, response);
       },
       (error: Error) => {
         console.error('WebSocket error:', error);
@@ -213,7 +221,8 @@ function App() {
     currentAssistantMessageRef.current = null;
   };
 
-  const handleWebSocketMessage = (response: WebSocketResponse) => {
+  // conversationId 取自这条连接本身：回调是建立连接时创建的，读 currentConversation 可能拿到旧值
+  const handleWebSocketMessage = (conversationId: string, response: WebSocketResponse) => {
     switch (response.type) {
       case 'connected':
         console.log('WebSocket connected');
@@ -226,10 +235,10 @@ function App() {
 
       case 'start':
         // Create assistant message placeholder
-        if (currentConversation) {
+        {
           const assistantMessage: Message = {
             id: `temp-${Date.now()}`,
-            conversation_id: currentConversation.id,
+            conversation_id: conversationId,
             role: 'assistant',
             content: '',
             created_at: Date.now(),
@@ -239,42 +248,36 @@ function App() {
         }
         break;
 
-      case 'chunk':
-        // Append chunk to assistant message
-        if (currentAssistantMessageRef.current && response.content) {
-          currentAssistantMessageRef.current.content += response.content;
-          setMessages((prev) =>
-            prev.map((msg) =>
-              msg.id === currentAssistantMessageRef.current!.id
-                ? { ...currentAssistantMessageRef.current! }
-                : msg
-            )
-          );
+      case 'chunk': {
+        // 追加内容：先取当前值的副本，setMessages 的回调稍后执行时 ref 可能已被 done/error 清空
+        const current = currentAssistantMessageRef.current;
+        if (current && response.content) {
+          const updated: Message = { ...current, content: current.content + response.content };
+          currentAssistantMessageRef.current = updated;
+          setMessages((prev) => prev.map((msg) => (msg.id === updated.id ? updated : msg)));
         }
         break;
+      }
 
-      case 'done':
-        // Finalize assistant message
-        if (currentAssistantMessageRef.current && response.messageId) {
-          currentAssistantMessageRef.current.id = response.messageId;
-          setMessages((prev) =>
-            prev.map((msg) =>
-              msg.id === currentAssistantMessageRef.current!.id
-                ? { ...currentAssistantMessageRef.current!, id: response.messageId! }
-                : msg
-            )
-          );
-          currentAssistantMessageRef.current = null;
-          loadConversations(); // Refresh to update timestamp
+      case 'done': {
+        // 回复结束：把临时 id 换成服务端保存后的 id
+        const current = currentAssistantMessageRef.current;
+        currentAssistantMessageRef.current = null;
+        if (current && response.messageId) {
+          const tempId = current.id;
+          const finalMessage: Message = { ...current, id: response.messageId };
+          setMessages((prev) => prev.map((msg) => (msg.id === tempId ? finalMessage : msg)));
         }
+        loadConversations(); // Refresh to update timestamp
         break;
+      }
 
       case 'error':
         console.error('WebSocket error:', response.error);
-        if (currentConversation) {
+        {
           const errorMessage: Message = {
-            id: Date.now().toString(),
-            conversation_id: currentConversation.id,
+            id: `error-${Date.now()}`,
+            conversation_id: conversationId,
             role: 'assistant',
             content: `错误: ${response.error}`,
             created_at: Date.now(),
@@ -286,9 +289,9 @@ function App() {
     }
   };
 
-  const createNewConversation = async (agentType: 'gemini' | 'claude' | 'qwen' | 'gpt' | 'cursor', model?: string) => {
+  const createNewConversation = async (agentType: AgentType, model?: string) => {
     try {
-      const response = await fetch(api('api/conversations'), {
+      const response = await apiFetch(api('api/conversations'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -304,10 +307,10 @@ function App() {
       setSelectedAgent(agentType);
       setSelectedModel(conversation.model || '');
       setMessages([]);
-      
+
       // Update URL with new conversation ID
       updateUrlConversation(conversation.id);
-      
+
       // WebSocket will be connected automatically via useEffect
     } catch (error) {
       console.error('Failed to create conversation:', error);
@@ -318,25 +321,25 @@ function App() {
     // Close settings and toolbox when selecting a conversation
     setShowSettings(false);
     setShowToolbox(false);
-    
+
     // Set the conversation and agent
     setCurrentConversation(conversation);
-    setSelectedAgent(conversation.agent_type as 'gemini' | 'claude' | 'qwen' | 'gpt' | 'cursor');
-    
+    setSelectedAgent(conversation.agent_type as AgentType);
+
     // Update URL with conversation ID (this will also clear page parameter)
     updateUrlConversation(conversation.id);
-    
+
     // Load messages immediately
     await loadMessages(conversation.id);
-    
+
     // On mobile, close sidebar after selecting conversation
     if (isMobile) {
       setShowSidebar(false);
     }
-    
+
     // Load models for the agent and set the model
     try {
-      const response = await fetch(api(`api/models/${conversation.agent_type}`));
+      const response = await apiFetch(api(`api/models/${conversation.agent_type}`));
       const result = await response.json();
       const data = extractData(result);
       const models = Array.isArray(data) ? data : [];
@@ -350,7 +353,7 @@ function App() {
           setSelectedModel(defaultModel.model_value);
           // Update conversation with default model if it doesn't have one
           if (!conversation.model) {
-            await fetch(api(`api/conversations/${conversation.id}`), {
+            await apiFetch(api(`api/conversations/${conversation.id}`), {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ model: defaultModel.model_value }),
@@ -367,19 +370,19 @@ function App() {
   const sendMessage = async (content: string, imageUrl?: string) => {
     // If no conversation and no content, return early
     if (!content.trim() && !imageUrl) return;
-    
+
     // If no conversation exists, create one first
     if (!currentConversation) {
       try {
         // Get default model for the selected agent
-        const response = await fetch(api(`api/models/${selectedAgent}`));
+        const response = await apiFetch(api(`api/models/${selectedAgent}`));
         const result = await response.json();
         const data = extractData(result);
         const defaultModel = data.find((m: any) => m.is_default === 1) || data[0];
         const modelToUse = selectedModel || defaultModel?.model_value || '';
-        
+
         // Create new conversation
-        const convResponse = await fetch(api('api/conversations'), {
+        const convResponse = await apiFetch(api('api/conversations'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -394,7 +397,7 @@ function App() {
         setCurrentConversation(newConversation);
         setSelectedModel(newConversation.model || modelToUse);
         setMessages([]);
-        
+
         // WebSocket will be connected automatically via useEffect
         // Wait a bit for WebSocket to connect, then send message
         setTimeout(() => {
@@ -411,7 +414,7 @@ function App() {
             }, 1000);
           }
         }, 500);
-        
+
         // Add user message to UI immediately
         const userMessage: Message = {
           id: Date.now().toString(),
@@ -422,7 +425,7 @@ function App() {
           created_at: Date.now(),
         };
         setMessages([userMessage]);
-        
+
         return;
       } catch (error) {
         console.error('Failed to create conversation:', error);
@@ -430,14 +433,14 @@ function App() {
         return;
       }
     }
-    
+
     // Use WebSocket to send message if connected
     if (wsRef.current && wsRef.current.isConnected()) {
       // Update conversation model if it has changed
       const modelToUse = selectedModel || currentConversation.model;
       if (modelToUse && modelToUse !== currentConversation.model) {
         try {
-          await fetch(api(`api/conversations/${currentConversation.id}`), {
+          await apiFetch(api(`api/conversations/${currentConversation.id}`), {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ model: modelToUse }),
@@ -471,7 +474,7 @@ function App() {
       // Fallback to HTTP if WebSocket is not connected
       console.warn('WebSocket not connected, using HTTP fallback');
       const modelToUse = selectedModel || currentConversation.model;
-      
+
       const userMessage: Message = {
         id: Date.now().toString(),
         conversation_id: currentConversation.id,
@@ -483,7 +486,7 @@ function App() {
       setMessages([...messages, userMessage]);
 
       try {
-        const response = await fetch(api(`api/chat/${currentConversation.id}`), {
+        const response = await apiFetch(api(`api/chat/${currentConversation.id}`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -527,7 +530,7 @@ function App() {
 
   const deleteConversation = async (id: string) => {
     try {
-      await fetch(api(`api/conversations/${id}`), { method: 'DELETE' });
+      await apiFetch(api(`api/conversations/${id}`), { method: 'DELETE' });
       setConversations(conversations.filter(c => c.id !== id));
       if (currentConversation?.id === id) {
         setCurrentConversation(null);
@@ -568,9 +571,29 @@ function App() {
 
   return (
     <div className="app">
+      {unauthorized && !showSettings && (
+        <div className="auth-banner" role="alert">
+          <span>服务端需要访问口令，或口令不正确。请到「设置 → 服务端连接」填写。</span>
+          <button
+            type="button"
+            onClick={() => {
+              setUnauthorized(false);
+              setShowToolbox(false);
+              setShowSettings(true);
+              setCurrentConversation(null);
+              updateUrlPage('settings');
+            }}
+          >
+            去设置
+          </button>
+          <button type="button" className="auth-banner-close" aria-label="关闭提示" onClick={() => setUnauthorized(false)}>
+            ×
+          </button>
+        </div>
+      )}
       {isMobile && showSidebar && (
-        <div 
-          className="sidebar-overlay" 
+        <div
+          className="sidebar-overlay"
           onClick={() => setShowSidebar(false)}
         />
       )}

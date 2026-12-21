@@ -1,4 +1,5 @@
 // WebSocket connection manager for chat
+import { wsUrl } from './api';
 
 export interface WebSocketMessage {
   type: 'message' | 'ping';
@@ -53,11 +54,8 @@ export class ChatWebSocket {
 
     return new Promise((resolve, reject) => {
       try {
-        // Use relative URL for WebSocket (will be proxied by Vite)
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const host = window.location.host;
-        const wsUrl = `${protocol}//${host}/api/chat/${this.conversationId}/ws`;
-        this.ws = new WebSocket(wsUrl);
+        // 服务端地址来自「设置 → 服务端连接」；没有设置时使用当前域名（开发时由 Vite 代理）
+        this.ws = new WebSocket(wsUrl(`api/chat/${this.conversationId}/ws`));
 
         this.ws.onopen = () => {
           console.log(`WebSocket connected for conversation ${this.conversationId}`);

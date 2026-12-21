@@ -26,6 +26,8 @@ export type FitKind = 'contain' | 'cover';
 export type TransitionKind = 'none' | 'fade' | 'dipBlack' | 'flash' | 'slideLeft' | 'slideUp' | 'zoom';
 export type CaptionPosition = 'top' | 'center' | 'bottom';
 export type CaptionStyle = 'subtitle' | 'bubble' | 'title';
+export type CaptionReveal = 'sentence' | 'word'; // 整句一次出现，或一个词一个词依次出现
+export type CaptionAnimation = 'none' | 'fade' | 'rise' | 'bounce' | 'zoom'; // 入场动画，默认无动画
 export type BackgroundKind = 'blur' | 'color' | 'gradient';
 export type TemplateKey = 'fast' | 'immersive' | 'cinematic';
 export type ReadingOrder = 'ltr' | 'rtl';
@@ -35,15 +37,20 @@ export interface Caption {
   position: CaptionPosition;
   style: CaptionStyle;
   followNarration: boolean; // 有旁白文字时，字幕改为按句显示旁白
+  reveal: CaptionReveal;
+  animation: CaptionAnimation;
 }
 
 export type NarrationSource = 'tts' | 'record' | 'upload';
+export type TtsEngine = 'kokoro' | 'chatterbox'; // kokoro: 浏览器离线合成；chatterbox: 本机运行的 Chatterbox 服务
 
 // 旁白：音频本体放在编辑器的音频库里（不进撤销历史），这里只存引用和生成参数
 export interface Narration {
   source: NarrationSource;
   text: string; // 旁白文字：AI 配音的输入，也是“字幕跟随旁白”时显示的字幕
-  voice: number; // AI 配音音色（引擎 sid）
+  voice: number; // Kokoro 音色（引擎 sid）
+  engine: TtsEngine;
+  cbVoice: string; // Chatterbox 音色：predefined:文件名（预设）或 clone:文件名（参考音频克隆）
   speed: number; // AI 配音语速，0.7~1.5
   volume: number; // 0~1.5
   audioId: string | null;
@@ -110,7 +117,9 @@ export interface ProjectSettings {
   letterbox: boolean; // 电影遮幅：上下黑边
   autoSplit: boolean; // 新添加的图片自动分格
   readingOrder: ReadingOrder; // 同一行多格时的阅读方向
-  voice: number; // 新镜头与批量生成默认使用的音色
+  voice: number; // 新镜头与批量生成默认使用的 Kokoro 音色
+  engine: TtsEngine; // 新镜头默认的配音引擎
+  cbVoice: string; // 新镜头默认的 Chatterbox 音色
   speed: number; // 默认语速
 }
 
@@ -139,12 +148,14 @@ export const NARRATION_TAIL = 0.6; // 念完后留一点空白再切下一个镜
 export const DEFAULT_VOICE = 3; // 中文女声 zf_001
 export const MAX_NARRATION_CHARS = 300;
 
-export const DEFAULT_CAPTION: Caption = { text: '', position: 'bottom', style: 'subtitle', followNarration: true };
+export const DEFAULT_CAPTION: Caption = { text: '', position: 'bottom', style: 'subtitle', followNarration: true, reveal: 'sentence', animation: 'none' };
 
 export const DEFAULT_NARRATION: Narration = {
   source: 'tts',
   text: '',
   voice: DEFAULT_VOICE,
+  engine: 'kokoro',
+  cbVoice: '',
   speed: 1,
   volume: 1,
   audioId: null,
@@ -152,14 +163,17 @@ export const DEFAULT_NARRATION: Narration = {
   fileName: '',
 };
 
-export const narrationKey = (n: Pick<Narration, 'text' | 'voice' | 'speed'>): string => `${n.text.trim()}|${n.voice}|${n.speed.toFixed(2)}`;
+export const narrationKey = (n: Pick<Narration, 'text' | 'voice' | 'speed' | 'engine' | 'cbVoice'>): string =>
+  n.engine === 'chatterbox' ? `${n.text.trim()}|cb:${n.cbVoice}|${n.speed.toFixed(2)}` : `${n.text.trim()}|${n.voice}|${n.speed.toFixed(2)}`;
 
 // AI 配音的音频与当前文字、音色、语速不一致时需要重新生成
 export const narrationStale = (n: Narration): boolean => n.source === 'tts' && !!n.audioId && n.audioKey !== narrationKey(n);
 
-export const newNarration = (settings: Pick<ProjectSettings, 'voice' | 'speed'>): Narration => ({
+export const newNarration = (settings: Pick<ProjectSettings, 'voice' | 'speed' | 'engine' | 'cbVoice'>): Narration => ({
   ...DEFAULT_NARRATION,
   voice: settings.voice,
+  engine: settings.engine,
+  cbVoice: settings.cbVoice,
   speed: settings.speed,
 });
 
@@ -175,6 +189,8 @@ export const DEFAULT_SETTINGS: ProjectSettings = {
   autoSplit: true,
   readingOrder: 'ltr',
   voice: DEFAULT_VOICE,
+  engine: 'kokoro',
+  cbVoice: '',
   speed: 1,
 };
 
@@ -319,7 +335,7 @@ export interface MakeShotsReq {
   template: TemplateKey;
   frame: FrameSize;
   startIndex: number; // 在全部图片镜头中的序号，用来轮换运动方式
-  voice: Pick<ProjectSettings, 'voice' | 'speed'>; // 新镜头旁白的默认音色与语速
+  voice: Pick<ProjectSettings, 'voice' | 'speed' | 'engine' | 'cbVoice'>; // 新镜头旁白的默认引擎、音色与语速
 }
 
 /*makeImageShots
@@ -533,8 +549,54 @@ const splitCues = (text: string): string[] => {
   });
 };
 
-const cueWeight = (s: string): number => Math.max(1, s.replace(/[\s，。！？、；：,.!?;:…“”"'（）()]/gu, '').length);
+export const cueWeight = (s: string): number => Math.max(1, s.replace(/[\s，。！？、；：,.!?;:…“”"'（）()]/gu, '').length);
 
+interface WordSegmenter {
+  segment: (text: string) => Iterable<{ segment: string; isWordLike?: boolean }>;
+}
+
+let wordSegmenter: WordSegmenter | null | undefined;
+const wordCache = new Map<string, string[]>();
+
+const createSegmenter = (): WordSegmenter | null => {
+  const ctor = (Intl as unknown as { Segmenter?: new (locale: string, options: { granularity: 'word' }) => WordSegmenter }).Segmenter;
+  try {
+    return ctor ? new ctor('zh', { granularity: 'word' }) : null;
+  } catch {
+    return null;
+  }
+};
+
+/*splitWords
+ *@Description: 把一行字幕拆成词, 标点和空格并入前一个词; 浏览器不支持 Intl.Segmenter 时中文按单字、英文按单词拆
+ *@param text 一行字幕文字
+ *@return 词列表, 拼起来等于原文
+ */
+export const splitWords = (text: string): string[] => {
+  if (!text) return [];
+  const cached = wordCache.get(text);
+  if (cached) return cached;
+  if (wordSegmenter === undefined) wordSegmenter = createSegmenter();
+  const pieces = wordSegmenter
+    ? Array.from(wordSegmenter.segment(text), (s) => ({ text: s.segment, word: !!s.isWordLike }))
+    : (text.match(/[A-Za-z0-9'’]+|\s+|./gu) ?? []).map((t) => ({ text: t, word: /[\p{L}\p{N}]/u.test(t) }));
+  const words: string[] = [];
+  let lead = '';
+  for (const piece of pieces) {
+    if (piece.word) {
+      words.push(lead + piece.text);
+      lead = '';
+    } else if (words.length > 0) {
+      words[words.length - 1] += piece.text;
+    } else {
+      lead += piece.text;
+    }
+  }
+  if (lead) words.push(lead);
+  if (wordCache.size > 300) wordCache.clear();
+  wordCache.set(text, words);
+  return words;
+};
 /*captionCues
  *@Description: 把旁白文字拆成按句出现的字幕; 每句的显示时间按字数比例分配在 [start, end] 内
  */

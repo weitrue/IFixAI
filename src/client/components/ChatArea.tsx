@@ -1,19 +1,19 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Conversation, Message } from '../types';
+import { AgentType, Conversation, Message } from '../types';
 import MarkdownRenderer from './MarkdownRenderer';
-import { api } from '../utils/api';
+import { api, apiFetch } from '../utils/api';
 import { extractData } from '../utils/response';
 import '../styles/components/ChatArea.css';
 
 interface ChatAreaProps {
   conversation: Conversation | null;
   messages: Message[];
-  selectedAgent: 'gemini' | 'claude' | 'qwen' | 'gpt' | 'cursor';
+  selectedAgent: AgentType;
   selectedModel: string;
   onSendMessage: (content: string, imageUrl?: string) => void;
-  onAgentChange: (agent: 'gemini' | 'claude' | 'qwen' | 'gpt' | 'cursor') => void;
+  onAgentChange: (agent: AgentType) => void;
   onModelChange: (model: string) => void;
-  onCreateConversation: (agentType: 'gemini' | 'claude' | 'qwen' | 'gpt' | 'cursor', model?: string) => void;
+  onCreateConversation: (agentType: AgentType, model?: string) => void;
   connectionStatus: 'connected' | 'disconnected';
   isMobile?: boolean;
   onToggleSidebar?: () => void;
@@ -73,7 +73,7 @@ const ChatArea: React.FC<ChatAreaProps> = ({
   const handleSend = () => {
     const content = inputValue.trim();
     if (!content && !imagePreview) return;
-    
+
     // sendMessage in App.tsx will handle creating conversation if needed
     onSendMessage(content, imagePreview || undefined);
     setInputValue('');
@@ -92,10 +92,10 @@ const ChatArea: React.FC<ChatAreaProps> = ({
       const files = e.target.files;
       if (files && files.length > 0) {
         const file = files[0];
-        
+
         // Check if it's an Excel file
         const isExcel = file.name.endsWith('.xlsx') || file.name.endsWith('.xls');
-        
+
         if (isExcel) {
           // Excel 智能处理
           const reader = new FileReader();
@@ -103,9 +103,9 @@ const ChatArea: React.FC<ChatAreaProps> = ({
             try {
               const arrayBuffer = reader.result as ArrayBuffer;
               const base64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
-              
+
               // 调用Excel分析API
-              const response = await fetch(api('api/excel/analyze'), {
+              const response = await apiFetch(api('api/excel/analyze'), {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
@@ -116,7 +116,7 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                   agentType: selectedAgent,
                 }),
               });
-              
+
               if (response.ok) {
                 const result = await response.json();
                 const data = extractData(result);
@@ -162,10 +162,10 @@ const ChatArea: React.FC<ChatAreaProps> = ({
             try {
               const imageData = reader.result as string;
               setImagePreview(imageData);
-              
+
               // 调用图像识别API（智能图像处理）
               const base64Data = imageData.split(',')[1] || imageData;
-              const response = await fetch(api('api/image/recognize'), {
+              const response = await apiFetch(api('api/image/recognize'), {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
@@ -175,7 +175,7 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                   question: '请详细描述这张图片的内容，包括主要对象、场景、颜色、文字等所有可见信息。',
                 }),
               });
-              
+
               if (response.ok) {
                 const result = await response.json();
                 const data = extractData(result);
@@ -224,14 +224,14 @@ const ChatArea: React.FC<ChatAreaProps> = ({
           size: f.size,
           type: f.type || 'unknown',
         }));
-        
+
         // 显示文件列表并询问用户想要执行的操作
         const fileListText = fileList.map(f => `- ${f.name} (${(f.size / 1024).toFixed(2)} KB)`).join('\n');
         const message = `📁 已选择文件夹，包含 ${fileList.length} 个文件：\n\n${fileListText}\n\n请选择要执行的操作：\n1. 批量重命名\n2. 自动整理分类\n3. 合并文件\n\n或者直接告诉我您想要如何处理这些文件。`;
-        
+
         // 将文件信息作为消息发送，用户可以在聊天中继续操作
         onSendMessage(message);
-        
+
         // 保存文件列表到状态（如果需要）
         // 注意：由于浏览器安全限制，无法直接获取文件路径，只能获取文件名
         console.log('Selected folder with files:', fileInfo);
@@ -295,12 +295,12 @@ const ChatArea: React.FC<ChatAreaProps> = ({
 
   const loadModels = async () => {
     try {
-      const response = await fetch(api(`api/models/${selectedAgent}`));
+      const response = await apiFetch(api(`api/models/${selectedAgent}`));
       const result = await response.json();
       const data = extractData(result);
       const models = Array.isArray(data) ? data : [];
       setAvailableModels(models.map((m: any) => ({ value: m.model_value, label: m.model_label })));
-      
+
       // Set model based on conversation or default
       if (data.length > 0) {
         if (conversation?.model) {
@@ -330,15 +330,16 @@ const ChatArea: React.FC<ChatAreaProps> = ({
     qwen: 'Qwen',
     gpt: 'GPT',
     cursor: 'Cursor',
+    deepseek: 'DeepSeek',
   };
 
   const currentModel = selectedModel || conversation?.model || availableModels[0]?.value || '';
 
-  const handleAgentChange = async (newAgent: 'gemini' | 'claude' | 'qwen' | 'gpt' | 'cursor') => {
+  const handleAgentChange = async (newAgent: AgentType) => {
     onAgentChange(newAgent);
     // Load models for the new agent and set default
     try {
-      const response = await fetch(api(`api/models/${newAgent}`));
+      const response = await apiFetch(api(`api/models/${newAgent}`));
       const result = await response.json();
       const data = extractData(result);
       const models = Array.isArray(data) ? data : [];
@@ -355,10 +356,10 @@ const ChatArea: React.FC<ChatAreaProps> = ({
 
   const handleModelChange = async (newModel: string) => {
     if (newModel === selectedModel) return;
-    
+
     setIsChangingModel(true);
     onModelChange(newModel);
-    
+
     // If no conversation exists, create one with the selected model
     if (!conversation) {
       onCreateConversation(selectedAgent, newModel);
@@ -367,7 +368,7 @@ const ChatArea: React.FC<ChatAreaProps> = ({
       // This allows temporary model switching without immediately saving
       // The model will be saved when the next message is sent
     }
-    
+
     // Remove animation class after animation completes
     setTimeout(() => {
       setIsChangingModel(false);
@@ -436,8 +437,8 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                     </button>
                     {showAttachMenu && (
                       <div className="attach-menu">
-                        <button 
-                          className="attach-menu-item" 
+                        <button
+                          className="attach-menu-item"
                           onClick={handleUploadFiles}
                           type="button"
                         >
@@ -450,8 +451,8 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                           </svg>
                           <span>附件</span>
                         </button>
-                        <button 
-                          className="attach-menu-item" 
+                        <button
+                          className="attach-menu-item"
                           onClick={handleUploadPhotos}
                           type="button"
                         >
@@ -462,8 +463,8 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                           </svg>
                           <span>照片</span>
                         </button>
-                        <button 
-                          className="attach-menu-item" 
+                        <button
+                          className="attach-menu-item"
                           onClick={handleUploadFolder}
                           type="button"
                         >
@@ -568,28 +569,29 @@ const ChatArea: React.FC<ChatAreaProps> = ({
         <div className="agent-selector">
           <select
             value={selectedAgent}
-            onChange={(e) => handleAgentChange(e.target.value as 'gemini' | 'claude' | 'qwen' | 'gpt' | 'cursor')}
+            onChange={(e) => handleAgentChange(e.target.value as AgentType)}
             className="agent-select"
           >
+            <option value="deepseek">DeepSeek</option>
             <option value="cursor">Cursor</option>
             <option value="gemini">Gemini</option>
             <option value="claude">Claude</option>
             <option value="qwen">Qwen</option>
             <option value="gpt">GPT</option>
           </select>
-            {availableModels.length > 0 && (
-              <select
-                value={selectedModel || conversation?.model || availableModels[0]?.value || ''}
-                onChange={(e) => handleModelChange(e.target.value)}
-                className={`model-select ${isChangingModel ? 'changing' : ''}`}
-              >
-                {availableModels.map((model) => (
-                  <option key={model.value} value={model.value}>
-                    {model.label}
-                  </option>
-                ))}
-              </select>
-            )}
+          {availableModels.length > 0 && (
+            <select
+              value={selectedModel || conversation?.model || availableModels[0]?.value || ''}
+              onChange={(e) => handleModelChange(e.target.value)}
+              className={`model-select ${isChangingModel ? 'changing' : ''}`}
+            >
+              {availableModels.map((model) => (
+                <option key={model.value} value={model.value}>
+                  {model.label}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
         <div className="chat-header-right">
           <div className={`connection-status ${connectionStatus}`}>
@@ -672,8 +674,8 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                 </button>
                 {showAttachMenu && (
                   <div className="attach-menu">
-                    <button 
-                      className="attach-menu-item" 
+                    <button
+                      className="attach-menu-item"
                       onClick={handleUploadFiles}
                       type="button"
                     >
@@ -686,8 +688,8 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                       </svg>
                       <span>附件</span>
                     </button>
-                    <button 
-                      className="attach-menu-item" 
+                    <button
+                      className="attach-menu-item"
                       onClick={handleUploadPhotos}
                       type="button"
                     >
@@ -698,8 +700,8 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                       </svg>
                       <span>照片</span>
                     </button>
-                    <button 
-                      className="attach-menu-item" 
+                    <button
+                      className="attach-menu-item"
                       onClick={handleUploadFolder}
                       type="button"
                     >

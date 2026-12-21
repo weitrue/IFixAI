@@ -16,6 +16,8 @@ import {
   TimedShot,
   Timeline,
   captionCues,
+  cueWeight,
+  splitWords,
   itemIndexAt,
 } from './model';
 
@@ -36,12 +38,15 @@ const FONT = '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans
 const LETTERBOX = 0.09; // 遮幅：上下各占画面高度的 9%
 const BACKDROP_DOWNSCALE = 24; // 模糊背景先缩小再放大，代替逐帧高斯模糊
 const CAPTION_FADE = 0.3;
+const REVEAL_SHARE = 0.85; // 逐词显示：整句在显示时长的前 85% 内出齐
+const REVEAL_SECONDS_PER_CHAR = 0.3; // 逐词显示：每个字最多花这么久，避免长时间的静态字幕出得太慢
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 const easeSine = (t: number): number => -(Math.cos(Math.PI * t) - 1) / 2;
 const easeCubic = (t: number): number => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const easeOut = (t: number): number => 1 - Math.pow(1 - t, 3);
+const easeOutBack = (t: number): number => 1 + 2.70158 * Math.pow(t - 1, 3) + 1.70158 * Math.pow(t - 1, 2);
 
 // ---------- 取景 ----------
 
@@ -252,7 +257,48 @@ const safeMargins = (W: number, H: number): { top: number; bottom: number; side:
   return { top: H * (portrait ? 0.12 : 0.1), bottom: H * (portrait ? 0.2 : 0.12), side: W * 0.08 };
 };
 
-// local、dur 是相对这条字幕自己的显示区间，淡入淡出按它计算
+// 逐词显示：返回每一行此刻已出现的前缀; 词按字数占比依次出现
+const visiblePrefixes = (lines: string[], local: number, dur: number): string[] => {
+  const words = lines.map((line) => splitWords(line));
+  const total = words.reduce((sum, list) => sum + list.reduce((s, w) => s + cueWeight(w), 0), 0);
+  const span = Math.min(dur * REVEAL_SHARE, total * REVEAL_SECONDS_PER_CHAR);
+  let before = 0;
+  return words.map((list) =>
+    list.reduce((text, word) => {
+      const at = total > 0 ? (before / total) * span : 0;
+      before += cueWeight(word);
+      return local >= at ? text + word : text;
+    }, '')
+  );
+};
+
+interface CaptionMotion {
+  alpha: number;
+  scale: number;
+  rise: number; // 向上滑入时的下偏移，单位是字号的倍数
+}
+
+// 入场动画：只取决于字幕出现后经过的时间 local，预览和导出结果一致; 无动画时一出现就是最终样子
+const captionMotion = (animation: Caption['animation'], local: number): CaptionMotion => {
+  switch (animation) {
+    case 'fade':
+      return { alpha: clamp01(local / 0.25), scale: 1, rise: 0 };
+    case 'rise': {
+      const a = clamp01(local / CAPTION_FADE);
+      return { alpha: a, scale: 1, rise: (1 - easeOut(a)) * 0.5 };
+    }
+    case 'bounce':
+      return { alpha: clamp01(local / 0.12), scale: 0.6 + 0.4 * easeOutBack(clamp01(local / 0.4)), rise: 0 };
+    case 'zoom': {
+      const a = clamp01(local / 0.3);
+      return { alpha: a, scale: 0.75 + 0.25 * easeOut(a), rise: 0 };
+    }
+    default:
+      return { alpha: 1, scale: 1, rise: 0 };
+  }
+};
+
+// local、dur 是相对这条字幕自己的显示区间，入场动画和逐词显示按它计算
 const drawCaption = (ctx: CanvasRenderingContext2D, rawText: string, caption: Caption, W: number, H: number, local: number, dur: number): void => {
   const text = rawText.trim();
   if (!text || local < 0 || local > dur) return;
@@ -261,23 +307,33 @@ const drawCaption = (ctx: CanvasRenderingContext2D, rawText: string, caption: Ca
   const size = Math.round(base * m.size);
   const lineH = size * 1.36;
   const margins = safeMargins(W, H);
-  const appear = clamp01(local / CAPTION_FADE);
-  const alpha = Math.min(appear, clamp01((dur - local) / CAPTION_FADE));
-  if (alpha <= 0) return;
+  const motion = captionMotion(caption.animation, local);
+  if (motion.alpha <= 0) return;
 
   ctx.save();
-  ctx.globalAlpha *= alpha;
+  ctx.globalAlpha *= motion.alpha;
   ctx.font = `${m.weight} ${size}px ${FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const lines = wrapText(ctx, text, W - margins.side * 2 - (caption.style === 'bubble' ? size * 1.4 : 0), 4);
   const blockH = lines.length * lineH;
-  const rise = (1 - easeOut(appear)) * size * 0.5;
+  const rise = motion.rise * size;
   let top = H - margins.bottom - blockH;
   if (caption.position === 'top') top = margins.top;
   if (caption.position === 'center') top = (H - blockH) / 2;
   top += rise;
   const cx = W / 2;
+  if (motion.scale !== 1) {
+    const cy = top + blockH / 2;
+    ctx.translate(cx, cy);
+    ctx.scale(motion.scale, motion.scale);
+    ctx.translate(-cx, -cy);
+  }
+  // 逐词显示：整句先按完整文字排版，再靠左对齐地画出已出现的部分，文字不会跳动
+  const byWord = caption.reveal === 'word';
+  const shown = byWord ? visiblePrefixes(lines, local, dur) : lines;
+  const lineX = byWord ? lines.map((line) => cx - ctx.measureText(line).width / 2) : lines.map(() => cx);
+  if (byWord) ctx.textAlign = 'left';
 
   if (caption.style === 'bubble') {
     const textW = Math.max(...lines.map((line) => ctx.measureText(line).width));
@@ -291,7 +347,7 @@ const drawCaption = (ctx: CanvasRenderingContext2D, rawText: string, caption: Ca
     ctx.fill();
     ctx.shadowColor = 'transparent';
     ctx.fillStyle = '#111827';
-    lines.forEach((line, i) => ctx.fillText(line, cx, top + lineH * (i + 0.5)));
+    shown.forEach((line, i) => ctx.fillText(line, lineX[i], top + lineH * (i + 0.5)));
     ctx.restore();
     return;
   }
@@ -307,7 +363,7 @@ const drawCaption = (ctx: CanvasRenderingContext2D, rawText: string, caption: Ca
     ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
     ctx.shadowBlur = size * 0.3;
     ctx.fillStyle = '#ffffff';
-    lines.forEach((line, i) => ctx.fillText(line, cx, top + lineH * (i + 0.5)));
+    shown.forEach((line, i) => ctx.fillText(line, lineX[i], top + lineH * (i + 0.5)));
     ctx.restore();
     return;
   }
@@ -318,12 +374,12 @@ const drawCaption = (ctx: CanvasRenderingContext2D, rawText: string, caption: Ca
   ctx.fillStyle = '#ffffff';
   ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
   ctx.shadowBlur = size * 0.25;
-  lines.forEach((line, i) => {
+  shown.forEach((line, i) => {
     const y = top + lineH * (i + 0.5);
-    ctx.strokeText(line, cx, y);
+    ctx.strokeText(line, lineX[i], y);
   });
   ctx.shadowColor = 'transparent';
-  lines.forEach((line, i) => ctx.fillText(line, cx, top + lineH * (i + 0.5)));
+  shown.forEach((line, i) => ctx.fillText(line, lineX[i], top + lineH * (i + 0.5)));
   ctx.restore();
 };
 
