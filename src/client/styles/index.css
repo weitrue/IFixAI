@@ -37,6 +37,11 @@
   --transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
   --transition-fast: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
   --transition-slow: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  /* 聊天区语义色（指向主色体系，便于以后统一调主题） */
+  --accent-color: var(--primary-color);
+  --bubble-user-bg: var(--primary-color);
+  --bubble-user-text: #ffffff;
+  --msg-hover-bg: rgba(99, 102, 241, 0.08);
 }
 
 html, body {

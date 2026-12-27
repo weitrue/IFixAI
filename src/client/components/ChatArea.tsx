@@ -1,22 +1,321 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { AgentType, Conversation, Message } from '../types';
 import MarkdownRenderer from './MarkdownRenderer';
 import { api, apiFetch } from '../utils/api';
 import { extractData } from '../utils/response';
 import '../styles/components/ChatArea.css';
 
+// 原生支持文生图/改图的提供方。与服务端图像能力对齐；其余模型（deepseek 等）不展示图像入口。
+const IMAGE_GEN_AGENTS: AgentType[] = ['qwen', 'gemini'];
+
+// 聊天里支持“看图”的提供方（后端聊天流会把图片传给模型）。
+// deepseek/gpt/cursor 走 OpenAI 兼容接口（openai_compat 的 buildCompatMessages 会转发图片），
+// gemini/claude 各自实现里也处理了图片；只有 qwen 的聊天接口不带图（其识图走独立的 recognize 接口），故排除。
+const VISION_AGENTS: AgentType[] = ['deepseek', 'gemini', 'claude', 'gpt', 'cursor'];
+
+// ImageToolsMenu 是 Tools 按钮下的图像能力下拉菜单（文生图 / 改图）。
+// 复用 attach-menu 的视觉风格，只有当前模型支持时才由父组件渲染。
+const ImageToolsMenu: React.FC<{ onGenerate: () => void; onEdit: () => void }> = ({ onGenerate, onEdit }) => (
+  <div className="attach-menu tools-menu">
+    <button className="attach-menu-item" onClick={onGenerate} type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8L19 13M15 9h0M17.8 6.2L19 5M3 21l9-9M12.2 6.2L11 5"></path>
+      </svg>
+      <span>AI 生成图片</span>
+    </button>
+    <button className="attach-menu-item" onClick={onEdit} type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <path d="M12 20h9"></path>
+        <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+      </svg>
+      <span>AI 改图</span>
+    </button>
+  </div>
+);
+
+// ImageToolDialog 是文生图/改图的弹窗。调用服务端固定接口，结果经 onResult 作为消息插入对话流。
+const ImageToolDialog: React.FC<{
+  mode: 'generate' | 'edit';
+  agentType: AgentType;
+  onClose: () => void;
+  onResult: (message: string, imageUrl: string) => void;
+}> = ({ mode, agentType, onClose, onResult }) => {
+  const [prompt, setPrompt] = useState('');
+  const [baseImage, setBaseImage] = useState<string | null>(null); // 改图底图，data URL
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  // 弹窗打开时屏蔽聊天输入框的全局回车，Esc 关闭
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [loading, onClose]);
+
+  const pickImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !file.type.startsWith('image/')) {
+      setError('请选择图片文件');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = () => setBaseImage(reader.result as string);
+    reader.readAsDataURL(file);
+  };
+
+  const submit = async () => {
+    setError('');
+    if (!prompt.trim()) {
+      setError(mode === 'generate' ? '请输入图片描述' : '请输入修改指令');
+      return;
+    }
+    if (mode === 'edit' && !baseImage) {
+      setError('请先选择要修改的底图');
+      return;
+    }
+    setLoading(true);
+    try {
+      const endpoint = mode === 'generate' ? 'api/image/generate' : 'api/image/edit';
+      const body =
+        mode === 'generate'
+          ? { prompt: prompt.trim(), agentType }
+          : { imageData: baseImage, instruction: prompt.trim(), agentType };
+      const response = await apiFetch(api(endpoint), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setError(result?.message || '请求失败，请重试');
+        return;
+      }
+      const data = extractData(result);
+      const imageUrl = mode === 'generate' ? data?.image : data?.result;
+      if (!imageUrl) {
+        setError('未返回图片，请重试');
+        return;
+      }
+      const msg = mode === 'generate' ? `🎨 已生成图片：${prompt.trim()}` : `🖌️ 已完成改图：${prompt.trim()}`;
+      onResult(msg, imageUrl);
+    } catch (err: any) {
+      setError(err?.message || '网络错误，请重试');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="image-tool-overlay" onMouseDown={() => !loading && onClose()}>
+      <div className="image-tool-dialog" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="image-tool-header">
+          <span>{mode === 'generate' ? 'AI 生成图片' : 'AI 改图'}</span>
+          <button className="image-tool-close" onClick={onClose} disabled={loading} type="button" aria-label="关闭">
+            ×
+          </button>
+        </div>
+
+        {mode === 'edit' && (
+          <div className="image-tool-base">
+            {baseImage ? (
+              <img src={baseImage} alt="底图预览" className="image-tool-thumb" />
+            ) : (
+              <button className="image-tool-pick" onClick={() => fileRef.current?.click()} type="button">
+                选择底图
+              </button>
+            )}
+            {baseImage && (
+              <button className="image-tool-repick" onClick={() => fileRef.current?.click()} type="button">
+                更换
+              </button>
+            )}
+            <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={pickImage} />
+          </div>
+        )}
+
+        <textarea
+          className="image-tool-input"
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          placeholder={
+            mode === 'generate'
+              ? '描述你想生成的画面，例如：夕阳下的海边小屋，水彩风格'
+              : '描述想怎么改，例如：把背景换成星空'
+          }
+          rows={3}
+          autoFocus
+        />
+
+        {error && <div className="image-tool-error">{error}</div>}
+
+        <div className="image-tool-footer">
+          <button className="image-tool-cancel" onClick={onClose} disabled={loading} type="button">
+            取消
+          </button>
+          <button className="image-tool-submit" onClick={submit} disabled={loading} type="button">
+            {loading ? '生成中…' : mode === 'generate' ? '生成' : '改图'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// 提供方展示名，用于 AI 消息的角色标识
+const AGENT_LABELS: Record<string, string> = {
+  gemini: 'Gemini',
+  claude: 'Claude',
+  qwen: 'Qwen',
+  gpt: 'GPT',
+  cursor: 'Cursor',
+  deepseek: 'DeepSeek',
+};
+
+// 品牌标识图标（渐变 ✦），AI 消息头像和欢迎语共用
+const BrandMark: React.FC<{ size?: number }> = ({ size = 20 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className="brand-mark" aria-hidden="true">
+    <path
+      d="M12 2l1.8 5.7a4 4 0 0 0 2.5 2.5L22 12l-5.7 1.8a4 4 0 0 0-2.5 2.5L12 22l-1.8-5.7a4 4 0 0 0-2.5-2.5L2 12l5.7-1.8a4 4 0 0 0 2.5-2.5L12 2z"
+      fill="url(#brandGrad)"
+    />
+    <defs>
+      <linearGradient id="brandGrad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+        <stop stopColor="#6366f1" />
+        <stop offset="1" stopColor="#a855f7" />
+      </linearGradient>
+    </defs>
+  </svg>
+);
+
+// MessageItem 渲染单条消息：头像/名称、气泡、悬停操作条（复制/重新生成/编辑重发）、悬停时间戳。
+const MessageItem: React.FC<{
+  message: Message;
+  agentLabel: string;
+  isLastAssistant: boolean;
+  isStreaming: boolean;
+  formatTime: (t: number) => string;
+  onRegenerate?: () => void;
+  onEditResend?: (id: string, content: string) => void;
+}> = ({ message, agentLabel, isLastAssistant, isStreaming, formatTime, onRegenerate, onEditResend }) => {
+  const isUser = message.role === 'user';
+  const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(message.content);
+
+  // 该 AI 消息是否正在流式输出（最后一条 assistant 且全局处于流式中）
+  const streaming = !isUser && isLastAssistant && isStreaming;
+  const empty = !isUser && message.content.trim() === '';
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(message.content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      /* 忽略复制失败 */
+    }
+  };
+
+  return (
+    <div className={`msg-row ${isUser ? 'user' : 'assistant'}`}>
+      {!isUser && (
+        <div className="msg-avatar" aria-hidden="true">
+          <BrandMark size={18} />
+        </div>
+      )}
+      <div className="msg-body">
+        {!isUser && <div className="msg-name">{agentLabel}</div>}
+        {editing ? (
+          <div className="msg-edit">
+            <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={3} autoFocus />
+            <div className="msg-edit-actions">
+              <button
+                type="button"
+                className="msg-edit-cancel"
+                onClick={() => {
+                  setEditing(false);
+                  setDraft(message.content);
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="msg-edit-send"
+                onClick={() => {
+                  const text = draft.trim();
+                  if (text) {
+                    onEditResend?.(message.id, text);
+                    setEditing(false);
+                  }
+                }}
+              >
+                发送
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className={`msg-bubble ${isUser ? 'user' : 'assistant'}`}>
+            {message.image_url && <img src={message.image_url} alt="附件" className="msg-image" />}
+            {empty && streaming ? (
+              <div className="msg-typing" aria-label="正在输入">
+                <span></span>
+                <span></span>
+                <span></span>
+              </div>
+            ) : (
+              <div className="msg-text">
+                <MarkdownRenderer content={message.content} isUser={isUser} />
+                {streaming && !empty && <span className="msg-cursor" aria-hidden="true" />}
+              </div>
+            )}
+          </div>
+        )}
+        {!editing && (
+          <div className="msg-toolbar">
+            <button type="button" className="msg-action" onClick={copy} title="复制">
+              {copied ? '已复制' : '复制'}
+            </button>
+            {isUser && onEditResend && (
+              <button type="button" className="msg-action" onClick={() => setEditing(true)} title="编辑并重新发送">
+                编辑
+              </button>
+            )}
+            {!isUser && isLastAssistant && onRegenerate && !streaming && (
+              <button type="button" className="msg-action" onClick={onRegenerate} title="重新生成">
+                重新生成
+              </button>
+            )}
+            <span className="msg-time">{formatTime(message.created_at)}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
 interface ChatAreaProps {
   conversation: Conversation | null;
   messages: Message[];
   selectedAgent: AgentType;
   selectedModel: string;
+  isStreaming?: boolean;
+  hasMoreMessages?: boolean;
+  loadingMoreMessages?: boolean;
+  onLoadMoreMessages?: () => void;
   onSendMessage: (content: string, imageUrl?: string) => void;
+  onRegenerate?: () => void;
+  onEditResend?: (messageId: string, newContent: string) => void;
   onAgentChange: (agent: AgentType) => void;
   onModelChange: (model: string) => void;
   onCreateConversation: (agentType: AgentType, model?: string) => void;
   connectionStatus: 'connected' | 'disconnected';
   isMobile?: boolean;
   onToggleSidebar?: () => void;
+  onOpenToolbox?: () => void;
 }
 
 const ChatArea: React.FC<ChatAreaProps> = ({
@@ -24,29 +323,75 @@ const ChatArea: React.FC<ChatAreaProps> = ({
   messages,
   selectedAgent,
   selectedModel,
+  isStreaming = false,
+  hasMoreMessages = false,
+  loadingMoreMessages = false,
+  onLoadMoreMessages,
   onSendMessage,
+  onRegenerate,
+  onEditResend,
   onAgentChange,
   onModelChange,
   onCreateConversation,
   connectionStatus,
   isMobile = false,
   onToggleSidebar,
+  onOpenToolbox,
 }) => {
   const [inputValue, setInputValue] = useState('');
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
-  const [showModeMenu, setShowModeMenu] = useState(false);
-  const [currentMode, setCurrentMode] = useState('Thinking');
+  const [currentMode] = useState('Thinking');
+  // 图像能力弹窗：'generate' 文生图，'edit' 改图，null 关闭
+  const [imageTool, setImageTool] = useState<null | 'generate' | 'edit'>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  // 前插旧消息时用于保持滚动位置：记录加载前的 scrollHeight 和“本次是前插”标志
+  const prependRef = useRef<{ prepending: boolean; prevHeight: number }>({ prepending: false, prevHeight: 0 });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
-  const folderInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
 
+  // 当前选中的模型是否原生支持文生图/改图（以当前模型为准，不考虑服务端降级）。
+  // 切到不支持的模型（如 deepseek）时，Tools 里的图像入口不渲染，并关闭已打开的弹窗。
+  const canUseImageTools = IMAGE_GEN_AGENTS.includes(selectedAgent);
+  // 当前模型是否支持在聊天里看图；不支持则禁止上传图片附件
+  const canSendImage = VISION_AGENTS.includes(selectedAgent);
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (!canUseImageTools) {
+      setImageTool(null);
+      setShowToolsMenu(false);
+    }
+  }, [canUseImageTools]);
+
+  // 消息变化后调整滚动：
+  //  - “加载更多”前插旧消息时，保持用户原来看的位置（视口停在加载前的第一条，而不是跳到底部）；
+  //  - 其它情况（首次进入、收到新消息）滚到底。
+  // 用 useLayoutEffect 在浏览器绘制前同步调整，避免先跳一下再回弹的闪烁。
+  useLayoutEffect(() => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    if (prependRef.current.prepending) {
+      // 触发加载时 scrollTop 接近 0；前插后新增内容高度 = 新 scrollHeight - 旧 scrollHeight，
+      // 把 scrollTop 设为该增量，视口正好停在“原来的第一条”，即刚加载那页的末尾衔接处。
+      el.scrollTop = el.scrollHeight - prependRef.current.prevHeight;
+      prependRef.current.prepending = false;
+    } else {
+      // 不用 smooth：首屏/新消息直接定位到底，避免动画期间被下一次渲染打断
+      el.scrollTop = el.scrollHeight;
+    }
   }, [messages]);
+
+  // 滚动到接近顶部时自动加载更早的消息
+  const handleMessagesScroll = () => {
+    const el = messagesContainerRef.current;
+    if (!el || !hasMoreMessages || loadingMoreMessages || !onLoadMoreMessages) return;
+    if (el.scrollTop <= 48) {
+      prependRef.current = { prepending: true, prevHeight: el.scrollHeight };
+      onLoadMoreMessages();
+    }
+  };
 
   // Close attach menu when clicking outside
   useEffect(() => {
@@ -157,40 +502,16 @@ const ChatArea: React.FC<ChatAreaProps> = ({
       if (files && files.length > 0) {
         const file = files[0];
         if (file.type.startsWith('image/')) {
+          // 边界：当前模型不支持看图时，不接收图片附件
+          if (!canSendImage) {
+            alert('当前模型（Qwen）的聊天不支持直接识图，请切换到 DeepSeek、Gemini、Claude、GPT 等模型');
+            if (e.target) e.target.value = '';
+            return;
+          }
           const reader = new FileReader();
-          reader.onloadend = async () => {
-            try {
-              const imageData = reader.result as string;
-              setImagePreview(imageData);
-
-              // 调用图像识别API（智能图像处理）
-              const base64Data = imageData.split(',')[1] || imageData;
-              const response = await apiFetch(api('api/image/recognize'), {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                  imageData: base64Data,
-                  question: '请详细描述这张图片的内容，包括主要对象、场景、颜色、文字等所有可见信息。',
-                }),
-              });
-
-              if (response.ok) {
-                const result = await response.json();
-                const data = extractData(result);
-                // 将识别结果作为消息发送，并附带图片
-                const recognitionMessage = `🖼️ 图片识别结果：\n\n${data?.description || '识别完成'}`;
-                onSendMessage(recognitionMessage, imageData);
-              } else {
-                const error = await response.json();
-                // 即使识别失败，也显示图片预览
-                console.error('Image recognition failed:', error.message || error.error || error);
-              }
-            } catch (error: any) {
-              console.error('Error processing image:', error);
-              // 即使处理失败，也显示图片预览
-            }
+          reader.onloadend = () => {
+            // 仅存为待发送附件，显示在输入框文本下方；用户补充文字后一并发送
+            setImagePreview(reader.result as string);
           };
           reader.onerror = () => {
             console.error('Failed to read file');
@@ -209,41 +530,6 @@ const ChatArea: React.FC<ChatAreaProps> = ({
     } catch (error: any) {
       console.error('Error selecting image:', error);
       alert(`选择图片时出错: ${error.message}`);
-      setShowAttachMenu(false);
-    }
-  };
-
-  const handleFolderSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    try {
-      const files = e.target.files;
-      if (files && files.length > 0) {
-        // 智能文件管理 - 整理文件夹
-        const fileList = Array.from(files);
-        const fileInfo = fileList.map(f => ({
-          name: f.name,
-          size: f.size,
-          type: f.type || 'unknown',
-        }));
-
-        // 显示文件列表并询问用户想要执行的操作
-        const fileListText = fileList.map(f => `- ${f.name} (${(f.size / 1024).toFixed(2)} KB)`).join('\n');
-        const message = `📁 已选择文件夹，包含 ${fileList.length} 个文件：\n\n${fileListText}\n\n请选择要执行的操作：\n1. 批量重命名\n2. 自动整理分类\n3. 合并文件\n\n或者直接告诉我您想要如何处理这些文件。`;
-
-        // 将文件信息作为消息发送，用户可以在聊天中继续操作
-        onSendMessage(message);
-
-        // 保存文件列表到状态（如果需要）
-        // 注意：由于浏览器安全限制，无法直接获取文件路径，只能获取文件名
-        console.log('Selected folder with files:', fileInfo);
-      }
-      setShowAttachMenu(false);
-      // Reset file input
-      if (e.target) {
-        e.target.value = '';
-      }
-    } catch (error: any) {
-      console.error('Error selecting folder:', error);
-      alert(`选择文件夹时出错: ${error.message}`);
       setShowAttachMenu(false);
     }
   };
@@ -271,19 +557,6 @@ const ChatArea: React.FC<ChatAreaProps> = ({
       }, 100);
     } catch (error) {
       console.error('Error opening image dialog:', error);
-    }
-  };
-
-  const handleUploadFolder = (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    try {
-      setShowAttachMenu(false);
-      setTimeout(() => {
-        folderInputRef.current?.click();
-      }, 100);
-    } catch (error) {
-      console.error('Error opening folder dialog:', error);
     }
   };
 
@@ -398,15 +671,18 @@ const ChatArea: React.FC<ChatAreaProps> = ({
         )}
         <div className="empty-content">
           <div className="welcome-section">
-            <h2>今天有什么安排?</h2>
-            <p className="welcome-subtitle">这是一个 AI 助手，可以帮你处理各种任务</p>
+            <h2 className="welcome-title">
+              <BrandMark size={26} />
+              <span>欢迎使用 IFixAI</span>
+            </h2>
+            <p className="welcome-subtitle">今天能为您做些什么呢？</p>
           </div>
           <div className="input-container">
             <div className="input-box">
               <div className="input-main">
                 <textarea
                   className="message-input"
-                  placeholder="Ask IFixAI"
+                  placeholder="输入消息，开始和 IFixAI 对话…"
                   value={inputValue}
                   onChange={(e) => {
                     setInputValue(e.target.value);
@@ -416,6 +692,25 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                   onKeyPress={handleKeyPress}
                   rows={1}
                 />
+                {imagePreview && (
+                  <div className="attach-preview">
+                    <div className="attach-thumb">
+                      <img src={imagePreview} alt="待发送图片" />
+                      <button
+                        type="button"
+                        className="attach-remove"
+                        onClick={() => setImagePreview(null)}
+                        aria-label="移除图片"
+                        title="移除图片"
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                          <line x1="18" y1="6" x2="6" y2="18"></line>
+                          <line x1="6" y1="6" x2="18" y2="18"></line>
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="input-toolbar">
                 <div className="input-toolbar-left">
@@ -463,16 +758,6 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                           </svg>
                           <span>照片</span>
                         </button>
-                        <button
-                          className="attach-menu-item"
-                          onClick={handleUploadFolder}
-                          type="button"
-                        >
-                          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                          </svg>
-                          <span>文件夹</span>
-                        </button>
                       </div>
                     )}
                   </div>
@@ -495,16 +780,29 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                       </svg>
                       <span>Tools</span>
                     </button>
+                    {showToolsMenu && canUseImageTools && (
+                      <ImageToolsMenu
+                        onGenerate={() => {
+                          setShowToolsMenu(false);
+                          setImageTool('generate');
+                        }}
+                        onEdit={() => {
+                          setShowToolsMenu(false);
+                          setImageTool('edit');
+                        }}
+                      />
+                    )}
                   </div>
                 </div>
                 <div className="input-toolbar-right">
                   <div className="mode-selector-wrapper">
                     <button
-                      className="toolbar-button mode-selector"
+                      className="toolbar-button mode-selector wip"
+                      title="模式切换（开发中）"
                       onClick={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        setShowModeMenu(!showModeMenu);
+                        alert('模式切换功能开发中');
                       }}
                       type="button"
                     >
@@ -514,13 +812,23 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                       </svg>
                     </button>
                   </div>
-                  <button className="toolbar-button mic-button" aria-label="语音输入" type="button">
+                  <button
+                    className="toolbar-button mic-button wip"
+                    aria-label="语音输入（开发中）"
+                    title="语音输入（开发中）"
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      alert('语音输入功能开发中');
+                    }}
+                  >
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                       <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
                       <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
                       <line x1="12" y1="19" x2="12" y2="23"></line>
                       <line x1="8" y1="23" x2="16" y2="23"></line>
                     </svg>
+                    <span className="wip-dot" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -540,16 +848,54 @@ const ChatArea: React.FC<ChatAreaProps> = ({
               style={{ display: 'none' }}
               onChange={handleImageSelect}
             />
-            <input
-              ref={folderInputRef}
-              type="file"
-              {...({ webkitdirectory: '', directory: '' } as any)}
-              multiple
-              style={{ display: 'none' }}
-              onChange={handleFolderSelect}
-            />
+          </div>
+          <div className="recommend-section">
+            <div className="recommend-title">为您推荐</div>
+            <button
+              type="button"
+              className="recommend-item"
+              onClick={() => setInputValue('帮我写一封给团队的电子邮件，说明本周的工作进展。')}
+            >
+              <span className="recommend-icon">✉️</span>
+              <span>帮我写一封给团队的电子邮件</span>
+            </button>
+            <button
+              type="button"
+              className="recommend-item"
+              onClick={() => setInputValue('请把下面这段文字改写得更自然、更像真人写的：\n\n')}
+            >
+              <span className="recommend-icon">📝</span>
+              <span>把文字改写得更自然、更像真人写的</span>
+            </button>
+            <button
+              type="button"
+              className="recommend-item"
+              onClick={() => canUseImageTools && setImageTool('edit')}
+              disabled={!canUseImageTools}
+              title={canUseImageTools ? '' : '当前模型不支持，请切换到 Qwen 或 Gemini'}
+            >
+              <span className="recommend-icon">🖼️</span>
+              <span>上传图像并进行编辑</span>
+            </button>
+            {onOpenToolbox && (
+              <button type="button" className="recommend-item" onClick={onOpenToolbox}>
+                <span className="recommend-icon">🧰</span>
+                <span>探索更多工具</span>
+              </button>
+            )}
           </div>
         </div>
+        {imageTool && (
+          <ImageToolDialog
+            mode={imageTool}
+            agentType={selectedAgent}
+            onClose={() => setImageTool(null)}
+            onResult={(msg, imageUrl) => {
+              onSendMessage(msg, imageUrl);
+              setImageTool(null);
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -610,31 +956,30 @@ const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       </div>
 
-      <div className="messages-container">
-        {messages.map((message) => (
-          <div key={message.id} className={`message ${message.role}`}>
-            <div className="message-content">
-              {message.image_url && (
-                <img src={message.image_url} alt="附件" className="message-image" />
-              )}
-              <div className="message-text">
-                {message.role === 'assistant' ? (
-                  <MarkdownRenderer content={message.content} isUser={false} />
-                ) : (
-                  <MarkdownRenderer content={message.content} isUser={true} />
-                )}
-              </div>
-              <div className="message-time">{formatTime(message.created_at)}</div>
-            </div>
-          </div>
-        ))}
-        {imagePreview && (
-          <div className="message user">
-            <div className="message-content">
-              <img src={imagePreview} alt="预览" className="message-image" />
-            </div>
+      <div className="messages-container" ref={messagesContainerRef} onScroll={handleMessagesScroll}>
+        {hasMoreMessages && (
+          <div className="messages-load-more">
+            {loadingMoreMessages ? '加载中…' : '向上滚动加载更早的消息'}
           </div>
         )}
+        {messages.map((message, idx) => {
+          // 最后一条 assistant 消息才显示"重新生成"和流式光标
+          const isLastAssistant =
+            message.role === 'assistant' &&
+            !messages.slice(idx + 1).some((m) => m.role === 'assistant');
+          return (
+            <MessageItem
+              key={message.id}
+              message={message}
+              agentLabel={AGENT_LABELS[conversation?.agent_type || selectedAgent] || 'AI'}
+              isLastAssistant={isLastAssistant}
+              isStreaming={isStreaming}
+              formatTime={formatTime}
+              onRegenerate={onRegenerate}
+              onEditResend={onEditResend}
+            />
+          );
+        })}
         <div ref={messagesEndRef} />
       </div>
 
@@ -643,7 +988,7 @@ const ChatArea: React.FC<ChatAreaProps> = ({
           <div className="input-main">
             <textarea
               className="message-input"
-              placeholder="Ask IFixAI"
+              placeholder="输入消息，开始和 IFixAI 对话…"
               value={inputValue}
               onChange={(e) => {
                 setInputValue(e.target.value);
@@ -653,6 +998,25 @@ const ChatArea: React.FC<ChatAreaProps> = ({
               onKeyPress={handleKeyPress}
               rows={1}
             />
+            {imagePreview && (
+              <div className="attach-preview">
+                <div className="attach-thumb">
+                  <img src={imagePreview} alt="待发送图片" />
+                  <button
+                    type="button"
+                    className="attach-remove"
+                    onClick={() => setImagePreview(null)}
+                    aria-label="移除图片"
+                    title="移除图片"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                      <line x1="18" y1="6" x2="6" y2="18"></line>
+                      <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
           <div className="input-toolbar">
             <div className="input-toolbar-left">
@@ -700,16 +1064,6 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                       </svg>
                       <span>照片</span>
                     </button>
-                    <button
-                      className="attach-menu-item"
-                      onClick={handleUploadFolder}
-                      type="button"
-                    >
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                      </svg>
-                      <span>文件夹</span>
-                    </button>
                   </div>
                 )}
               </div>
@@ -732,16 +1086,29 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                   </svg>
                   <span>Tools</span>
                 </button>
+                {showToolsMenu && canUseImageTools && (
+                  <ImageToolsMenu
+                    onGenerate={() => {
+                      setShowToolsMenu(false);
+                      setImageTool('generate');
+                    }}
+                    onEdit={() => {
+                      setShowToolsMenu(false);
+                      setImageTool('edit');
+                    }}
+                  />
+                )}
               </div>
             </div>
             <div className="input-toolbar-right">
               <div className="mode-selector-wrapper">
                 <button
-                  className="toolbar-button mode-selector"
+                  className="toolbar-button mode-selector wip"
+                  title="模式切换（开发中）"
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    setShowModeMenu(!showModeMenu);
+                    alert('模式切换功能开发中');
                   }}
                   type="button"
                 >
@@ -751,7 +1118,16 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                   </svg>
                 </button>
               </div>
-              <button className="toolbar-button mic-button" aria-label="语音输入" type="button">
+              <button
+                className="toolbar-button mic-button wip"
+                aria-label="语音输入（开发中）"
+                title="语音输入（开发中）"
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  alert('语音输入功能开发中');
+                }}
+              >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
                   <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
@@ -777,15 +1153,18 @@ const ChatArea: React.FC<ChatAreaProps> = ({
           style={{ display: 'none' }}
           onChange={handleImageSelect}
         />
-        <input
-          ref={folderInputRef}
-          type="file"
-          {...({ webkitdirectory: '', directory: '' } as any)}
-          multiple
-          style={{ display: 'none' }}
-          onChange={handleFolderSelect}
-        />
       </div>
+      {imageTool && (
+        <ImageToolDialog
+          mode={imageTool}
+          agentType={selectedAgent}
+          onClose={() => setImageTool(null)}
+          onResult={(msg, imageUrl) => {
+            onSendMessage(msg, imageUrl);
+            setImageTool(null);
+          }}
+        />
+      )}
     </div>
   );
 };

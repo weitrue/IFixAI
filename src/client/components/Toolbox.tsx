@@ -34,42 +34,41 @@ const Toolbox: React.FC<ToolboxProps> = ({ onClose }) => {
     []
   );
 
-  const tools = [
-    {
-      id: 'text-converter',
-      name: '文本转换',
-      icon: '📝',
-      description: '大小写转换、编码转换等',
-    },
-    {
-      id: 'json-formatter',
-      name: 'JSON 格式化',
-      icon: '📄',
-      description: 'JSON 编码处理、验证等',
-    },
-    {
-      id: 'code-formatter',
-      name: '代码格式化',
-      icon: '💻',
-      description: '格式化各种编程语言代码',
-    },
+  // 精选工具：彩色渐变大卡（双列），用 gradient 控制配色，tag 是右上角分类标签
+  const featuredTools = [
     {
       id: 'image-processor',
       name: '图片处理',
       icon: '🖼️',
       description: '压缩、格式转换、裁剪、多图拼图',
+      tag: '图像',
+      gradient: 'linear-gradient(135deg, #4f7cff 0%, #6a5cff 100%)',
     },
     {
       id: 'image-to-video',
       name: '图片转视频',
       icon: '🎬',
       description: '多张图片合成短视频，适合漫画、相册',
+      tag: '视频',
+      gradient: 'linear-gradient(135deg, #ff5f8f 0%, #a24bff 100%)',
+    },
+  ];
+
+  // 普通工具：按分区展示，白底卡 + 圆形彩色图标底（color 控制图标圆底色）
+  const toolGroups = [
+    {
+      title: '文本与代码',
+      items: [
+        { id: 'text-converter', name: '文本转换', icon: '📝', description: '大小写转换、编码转换等', color: '#7c5cff' },
+        { id: 'code-formatter', name: '代码格式化', icon: '💻', description: '格式化各种编程语言代码', color: '#12b886' },
+        { id: 'json-formatter', name: 'JSON 格式化', icon: '📄', description: 'JSON 编码处理、验证等', color: '#3b82f6' },
+      ],
     },
     {
-      id: 'video-resolver',
-      name: '视频地址解析',
-      icon: '🔗',
-      description: '粘贴抖音分享链接，解析视频直链',
+      title: '视频工具',
+      items: [
+        { id: 'video-resolver', name: '视频地址解析', icon: '🔗', description: '粘贴抖音分享链接，解析视频直链', color: '#f97316' },
+      ],
     },
   ];
 
@@ -239,26 +238,65 @@ const Toolbox: React.FC<ToolboxProps> = ({ onClose }) => {
       </div>
 
       <div className="toolbox-content">
-        <p className="toolbox-description">
-          这里提供各种实用工具，帮助您更高效地完成工作
-        </p>
+        {/* 精选：彩色渐变大卡 */}
+        <section className="gems-section">
+          <h3 className="gems-section-title">精选</h3>
+          <div className="gems-featured-grid">
+            {featuredTools.map((tool) => (
+              <button
+                key={tool.id}
+                type="button"
+                className="gems-featured-card"
+                style={{ background: tool.gradient }}
+                onClick={() => handleToolClick(tool.id)}
+              >
+                <span className="gems-featured-tag">{tool.tag}</span>
+                <span className="gems-featured-icon">{tool.icon}</span>
+                <span className="gems-featured-body">
+                  <span className="gems-featured-name">{tool.name}</span>
+                  <span className="gems-featured-desc">{tool.description}</span>
+                </span>
+                <span className="gems-arrow" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                    <polyline points="12 5 19 12 12 19"></polyline>
+                  </svg>
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
 
-        <div className="tools-grid">
-          {tools.map((tool) => (
-            <div
-              key={tool.id}
-              className={`tool-item tool-item-${tool.id}`}
-              onClick={() => handleToolClick(tool.id)}
-            >
-              <div className="tool-background"></div>
-              <div className="tool-icon">{tool.icon}</div>
-              <div className="tool-info">
-                <h3 className="tool-name">{tool.name}</h3>
-                <p className="tool-description">{tool.description}</p>
-              </div>
+        {/* 分组：白底卡 + 圆形彩色图标 */}
+        {toolGroups.map((group) => (
+          <section className="gems-section" key={group.title}>
+            <h3 className="gems-section-title">{group.title}</h3>
+            <div className="gems-card-grid">
+              {group.items.map((tool) => (
+                <button
+                  key={tool.id}
+                  type="button"
+                  className="gems-card"
+                  onClick={() => handleToolClick(tool.id)}
+                >
+                  <span className="gems-card-icon" style={{ background: tool.color }}>
+                    {tool.icon}
+                  </span>
+                  <span className="gems-card-body">
+                    <span className="gems-card-name">{tool.name}</span>
+                    <span className="gems-card-desc">{tool.description}</span>
+                  </span>
+                  <span className="gems-arrow gems-arrow-muted" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <line x1="5" y1="12" x2="19" y2="12"></line>
+                      <polyline points="12 5 19 12 12 19"></polyline>
+                    </svg>
+                  </span>
+                </button>
+              ))}
             </div>
-          ))}
-        </div>
+          </section>
+        ))}
       </div>
     </div>
   );

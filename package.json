@@ -2,7 +2,6 @@
   "name": "ifixai",
   "version": "1.0.0",
   "description": "AI Chat Application with Multiple Agents",
-  "main": "dist/server/index.js",
   "scripts": {
     "dev": "vite",
     "dev:client": "vite",

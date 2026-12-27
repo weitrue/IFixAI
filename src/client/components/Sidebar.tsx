@@ -40,16 +40,24 @@ const Sidebar: React.FC<SidebarProps> = ({
     onNewConversation(DEFAULT_AGENT);
   };
 
-  const formatDate = (timestamp: number) => {
-    const date = new Date(timestamp);
-    const now = new Date();
-    const diff = now.getTime() - date.getTime();
-    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-
-    if (days === 0) return '今天';
-    if (days === 1) return '昨天';
-    if (days < 7) return `${days}天前`;
-    return date.toLocaleDateString('zh-CN');
+  // 按「今天 / 昨天 / 更早」把会话分组，组内按更新时间倒序
+  const groupConversations = (list: Conversation[]) => {
+    const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const todayStart = startOfDay(new Date());
+    const yesterdayStart = todayStart - 24 * 60 * 60 * 1000;
+    const groups: { key: string; label: string; items: Conversation[] }[] = [
+      { key: 'today', label: '今天', items: [] },
+      { key: 'yesterday', label: '昨天', items: [] },
+      { key: 'earlier', label: '更早', items: [] },
+    ];
+    const sorted = [...list].sort((a, b) => b.updated_at - a.updated_at);
+    for (const c of sorted) {
+      const t = c.updated_at;
+      if (t >= todayStart) groups[0].items.push(c);
+      else if (t >= yesterdayStart) groups[1].items.push(c);
+      else groups[2].items.push(c);
+    }
+    return groups.filter((g) => g.items.length > 0);
   };
 
   return (
@@ -113,51 +121,55 @@ const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       <div className="conversations-section">
-        {!collapsed && <h3 className="section-title">近期对话</h3>}
         <div className="conversations-list">
-          {(conversations || []).map(conversation => (
-            <div
-              key={conversation.id}
-              className={`conversation-item ${currentConversation?.id === conversation.id ? 'active' : ''}`}
-              onClick={() => onSelectConversation(conversation)}
-              title={collapsed ? conversation.title : ''}
-            >
-              <svg
-                className="conversation-icon"
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-              >
-                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-              </svg>
-              {!collapsed && (
-                <>
-                  <div className="conversation-content">
-                    <div className="conversation-title">{conversation.title}</div>
-                    <div className="conversation-meta">{formatDate(conversation.updated_at)}</div>
-                  </div>
-                  <button
-                    className="delete-button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (window.confirm('确定要删除这个对话吗？')) {
-                        onDeleteConversation(conversation.id);
-                      }
-                    }}
-                    aria-label="删除对话"
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <polyline points="3 6 5 6 21 6"></polyline>
-                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                    </svg>
-                  </button>
-                </>
-              )}
-            </div>
-          ))}
+          {collapsed
+            ? (conversations || []).map((conversation) => (
+                <div
+                  key={conversation.id}
+                  className={`conversation-item ${currentConversation?.id === conversation.id ? 'active' : ''}`}
+                  onClick={() => onSelectConversation(conversation)}
+                  title={conversation.title}
+                >
+                  <svg className="conversation-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                  </svg>
+                </div>
+              ))
+            : groupConversations(conversations || []).map((group) => (
+                <div key={group.key} className="conversation-group">
+                  <h3 className="section-title">{group.label}</h3>
+                  {group.items.map((conversation) => (
+                    <div
+                      key={conversation.id}
+                      className={`conversation-item ${currentConversation?.id === conversation.id ? 'active' : ''}`}
+                      onClick={() => onSelectConversation(conversation)}
+                    >
+                      <svg className="conversation-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                      </svg>
+                      <div className="conversation-content">
+                        <div className="conversation-title">{conversation.title}</div>
+                      </div>
+                      <button
+                        className="delete-button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (window.confirm('确定要删除这个对话吗？')) {
+                            onDeleteConversation(conversation.id);
+                          }
+                        }}
+                        aria-label="删除对话"
+                        title="删除对话"
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <polyline points="3 6 5 6 21 6"></polyline>
+                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                        </svg>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ))}
           {conversations.length === 0 && !collapsed && (
             <div className="empty-state">暂无对话</div>
           )}

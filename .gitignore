@@ -41,3 +41,5 @@ Thumbs.db
 /src/client/public/tts/runtime/
 /src/client/public/tts/kokoro-zh-v1_1/
 /src/client/public/tts/manifest.json
+
+IFixAI.code-workspace

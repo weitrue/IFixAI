@@ -19,6 +19,12 @@ function App() {
   const [showToolbox, setShowToolbox] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<'connected' | 'disconnected'>('disconnected');
+  // AI 是否正在流式回复，用于聊天区显示打字态；由 WebSocket 的 start/done/error 事件驱动
+  const [isStreaming, setIsStreaming] = useState(false);
+  // 消息分页：是否还有更早的消息、向更早翻页的复合游标、是否正在加载更多
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [messagesCursor, setMessagesCursor] = useState<{ ts: number; id: string } | null>(null);
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
   const [unauthorized, setUnauthorized] = useState(false);
   const [showSidebar, setShowSidebar] = useState(false);
@@ -179,14 +185,39 @@ function App() {
     window.history.replaceState({}, '', url.toString());
   };
 
+  // 首屏加载会话最近一页消息（后端默认 5 条），并记录是否还有更早消息及翻页游标
   const loadMessages = async (conversationId: string) => {
     try {
       const response = await apiFetch(api(`api/conversations/${conversationId}`));
       const result = await response.json();
       const data = extractData(result);
       setMessages(data.messages || []);
+      setHasMoreMessages(!!data.has_more);
+      setMessagesCursor(data.has_more ? { ts: data.next_cursor, id: data.next_id } : null);
     } catch (error) {
       console.error('Failed to load messages:', error);
+    }
+  };
+
+  // 向更早方向加载一页消息，前插到列表头部；滚动位置的保持由 ChatArea 处理
+  const loadMoreMessages = async () => {
+    if (!currentConversation || !hasMoreMessages || loadingMoreMessages || !messagesCursor) return;
+    setLoadingMoreMessages(true);
+    try {
+      const q = `before=${messagesCursor.ts}&beforeId=${encodeURIComponent(messagesCursor.id)}&limit=5`;
+      const response = await apiFetch(api(`api/conversations/${currentConversation.id}/messages?${q}`));
+      const result = await response.json();
+      const data = extractData(result);
+      const older: Message[] = data.messages || [];
+      if (older.length > 0) {
+        setMessages((prev) => [...older, ...prev]);
+      }
+      setHasMoreMessages(!!data.has_more);
+      setMessagesCursor(data.has_more ? { ts: data.next_cursor, id: data.next_id } : null);
+    } catch (error) {
+      console.error('Failed to load more messages:', error);
+    } finally {
+      setLoadingMoreMessages(false);
     }
   };
 
@@ -236,6 +267,7 @@ function App() {
       case 'start':
         // Create assistant message placeholder
         {
+          setIsStreaming(true);
           const assistantMessage: Message = {
             id: `temp-${Date.now()}`,
             conversation_id: conversationId,
@@ -261,6 +293,7 @@ function App() {
 
       case 'done': {
         // 回复结束：把临时 id 换成服务端保存后的 id
+        setIsStreaming(false);
         const current = currentAssistantMessageRef.current;
         currentAssistantMessageRef.current = null;
         if (current && response.messageId) {
@@ -275,6 +308,7 @@ function App() {
       case 'error':
         console.error('WebSocket error:', response.error);
         {
+          setIsStreaming(false);
           const errorMessage: Message = {
             id: `error-${Date.now()}`,
             conversation_id: conversationId,
@@ -367,7 +401,10 @@ function App() {
     }
   };
 
-  const sendMessage = async (content: string, imageUrl?: string) => {
+  // baseMessages：显式传入的消息基准（用于重新生成/编辑重发的截断场景）。
+  // 不传时用当前 messages；传了则以它为准，避免闭包读到旧数组把截断覆盖掉。
+  const sendMessage = async (content: string, imageUrl?: string, baseMessages?: Message[]) => {
+    const base = baseMessages ?? messages;
     // If no conversation and no content, return early
     if (!content.trim() && !imageUrl) return;
 
@@ -460,7 +497,7 @@ function App() {
         image_url: imageUrl,
         created_at: Date.now(),
       };
-      setMessages([...messages, userMessage]);
+      setMessages([...base, userMessage]);
 
       // Send via WebSocket
       wsRef.current.sendChatMessage(
@@ -483,7 +520,7 @@ function App() {
         image_url: imageUrl,
         created_at: Date.now(),
       };
-      setMessages([...messages, userMessage]);
+      setMessages([...base, userMessage]);
 
       try {
         const response = await apiFetch(api(`api/chat/${currentConversation.id}`), {
@@ -512,7 +549,7 @@ function App() {
           created_at: Date.now(),
         };
 
-        setMessages([...messages, userMessage, assistantMessage]);
+        setMessages([...base, userMessage, assistantMessage]);
         loadConversations();
       } catch (error: any) {
         console.error('Failed to send message:', error);
@@ -523,9 +560,38 @@ function App() {
           content: `错误: ${error.message}`,
           created_at: Date.now(),
         };
-        setMessages([...messages, userMessage, errorMessage]);
+        setMessages([...base, userMessage, errorMessage]);
       }
     }
+  };
+
+  // 重新生成：丢弃最后一条 AI 回复，用它前面那条用户消息重新发送。
+  // 把截断后的基准数组显式传给 sendMessage，避免闭包读到旧 messages 把截断覆盖掉。
+  const regenerateMessage = () => {
+    if (isStreaming) return;
+    let lastUserIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUserIdx < 0) return;
+    const target = messages[lastUserIdx];
+    const base = messages.slice(0, lastUserIdx);
+    setMessages(base);
+    sendMessage(target.content, target.image_url, base);
+  };
+
+  // 编辑重发：把指定用户消息及其之后的内容截断，用新文本重新发送。
+  const editResendMessage = (messageId: string, newContent: string) => {
+    if (isStreaming) return;
+    const idx = messages.findIndex((m) => m.id === messageId);
+    if (idx < 0) return;
+    const original = messages[idx];
+    const base = messages.slice(0, idx);
+    setMessages(base);
+    sendMessage(newContent, original.image_url, base);
   };
 
   const deleteConversation = async (id: string) => {
@@ -642,13 +708,20 @@ function App() {
           messages={messages}
           selectedAgent={selectedAgent}
           selectedModel={selectedModel}
+          isStreaming={isStreaming}
+          hasMoreMessages={hasMoreMessages}
+          loadingMoreMessages={loadingMoreMessages}
+          onLoadMoreMessages={loadMoreMessages}
           onSendMessage={sendMessage}
+          onRegenerate={regenerateMessage}
+          onEditResend={editResendMessage}
           onAgentChange={setSelectedAgent}
           onModelChange={setSelectedModel}
           onCreateConversation={createNewConversation}
           connectionStatus={connectionStatus}
           isMobile={isMobile}
           onToggleSidebar={() => setShowSidebar(!showSidebar)}
+          onOpenToolbox={() => setShowToolbox(true)}
         />
       )}
     </div>
