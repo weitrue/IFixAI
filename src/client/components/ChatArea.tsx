@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { AGENT_ORDER, AgentType, Conversation, Message } from '../types';
 import MarkdownRenderer from './MarkdownRenderer';
+import Select from './Select';
 import { api, apiFetch } from '../utils/api';
 import { extractData } from '../utils/response';
 import '../styles/components/ChatArea.css';
@@ -362,6 +363,18 @@ const ChatArea: React.FC<ChatAreaProps> = ({
   onOpenToolbox,
 }) => {
   const [inputValue, setInputValue] = useState('');
+  // 输入框（textarea）引用，用于根据内容自适应高度（撑开 / 发送后缩回）
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // 输入框高度上限（像素）：超过后框内部滚动，不再继续顶高页面
+  const INPUT_MAX_HEIGHT = 140;
+  // 根据 inputValue 自适应输入框高度：内容变化（含发送后清空、历史回填、快捷填充）时统一处理，
+  // 避免把高度调整散落在各个 onChange / setInputValue 调用点。
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, INPUT_MAX_HEIGHT)}px`;
+  }, [inputValue]);
   // 输入框按 ↑/↓ 翻历史用户消息的游标：-1 表示未在浏览历史
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
@@ -757,14 +770,11 @@ const ChatArea: React.FC<ChatAreaProps> = ({
             <div className="input-box">
               <div className="input-main">
                 <textarea
+                  ref={inputRef}
                   className="message-input"
                   placeholder="输入消息，开始和 IFixAI 对话…"
                   value={inputValue}
-                  onChange={(e) => {
-                    setInputValue(e.target.value);
-                    e.currentTarget.style.height = 'auto';
-                    e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 200)}px`;
-                  }}
+                  onChange={(e) => setInputValue(e.target.value)}
                   onKeyPress={handleKeyPress}
                   rows={1}
                 />
@@ -989,29 +999,23 @@ const ChatArea: React.FC<ChatAreaProps> = ({
           </button>
         )}
         <div className="agent-selector">
-          <select
-            value={selectedAgent}
-            onChange={(e) => handleAgentChange(e.target.value as AgentType)}
-            className="agent-select"
-          >
-            {AGENT_ORDER.map((agent) => (
-              <option key={agent} value={agent}>
-                {AGENT_LABELS[agent] || agent}
-              </option>
-            ))}
-          </select>
+          <div className="agent-select-wrap">
+            <Select
+              value={selectedAgent}
+              options={AGENT_ORDER.map((agent) => ({ value: agent, label: AGENT_LABELS[agent] || agent }))}
+              onChange={(v) => handleAgentChange(v as AgentType)}
+              ariaLabel="选择 AI 提供方"
+            />
+          </div>
           {availableModels.length > 0 && (
-            <select
-              value={selectedModel || conversation?.model || availableModels[0]?.value || ''}
-              onChange={(e) => handleModelChange(e.target.value)}
-              className={`model-select ${isChangingModel ? 'changing' : ''}`}
-            >
-              {availableModels.map((model) => (
-                <option key={model.value} value={model.value}>
-                  {model.label}
-                </option>
-              ))}
-            </select>
+            <div className={`model-select-wrap ${isChangingModel ? 'changing' : ''}`}>
+              <Select
+                value={selectedModel || conversation?.model || availableModels[0]?.value || ''}
+                options={availableModels.map((model) => ({ value: model.value, label: model.label }))}
+                onChange={(v) => handleModelChange(v)}
+                ariaLabel="选择模型"
+              />
+            </div>
           )}
         </div>
         <div className="chat-header-right">
@@ -1063,14 +1067,11 @@ const ChatArea: React.FC<ChatAreaProps> = ({
         <div className="input-box">
           <div className="input-main">
             <textarea
+              ref={inputRef}
               className="message-input"
               placeholder="输入消息，开始和 IFixAI 对话…"
               value={inputValue}
-              onChange={(e) => {
-                setInputValue(e.target.value);
-                e.currentTarget.style.height = 'auto';
-                e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 200)}px`;
-              }}
+              onChange={(e) => setInputValue(e.target.value)}
               onKeyPress={handleKeyPress}
               rows={1}
             />

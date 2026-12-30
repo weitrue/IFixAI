@@ -358,6 +358,26 @@
   transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+/* header 里的自定义下拉：给定合适宽度，不撑满、不过窄 */
+.agent-select-wrap {
+  width: 140px;
+}
+.model-select-wrap {
+  width: 200px;
+}
+/* 切换模型时的轻微高亮反馈 */
+.model-select-wrap.changing {
+  animation: modelChange 0.6s ease;
+}
+@media (max-width: 768px) {
+  .agent-select-wrap {
+    width: 110px;
+  }
+  .model-select-wrap {
+    width: 150px;
+  }
+}
+
 /* Add a subtle glow effect when model changes */
 @keyframes modelChange {
   0% {
@@ -1302,7 +1322,11 @@
   transition: var(--transition);
   background: transparent;
   color: var(--text-primary);
-  height: 48px;
+  /* 高度由 JS 按内容自适应（上限 140px），这里给最小高度和滚动兜底 */
+  min-height: 48px;
+  max-height: 140px;
+  overflow-y: auto;
+  resize: none;
   box-sizing: border-box;
   line-height: 1.5;
 }
@@ -1314,11 +1338,11 @@
   background: transparent;
   color: var(--text-primary);
   min-height: 24px;
-  max-height: 200px;
+  /* 上限与 JS（INPUT_MAX_HEIGHT=140）一致；超过则框内滚动，不再顶高页面 */
+  max-height: 140px;
   box-sizing: border-box;
-  overflow: hidden;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .empty-content .message-input::-webkit-scrollbar {
