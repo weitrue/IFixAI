@@ -381,8 +381,20 @@ const ChatArea: React.FC<ChatAreaProps> = ({
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [currentMode] = useState('Thinking');
-  // 图像能力弹窗：'generate' 文生图，'edit' 改图，null 关闭
-  const [imageTool, setImageTool] = useState<null | 'generate' | 'edit'>(null);
+  // 图像能力弹窗：'edit' 改图保留弹窗；文生图已改为输入区内嵌的 Images 模式
+  const [imageTool, setImageTool] = useState<null | 'edit'>(null);
+  // Images 模式：输入区内嵌的文生图模式开关
+  const [imageMode, setImageMode] = useState(false);
+  // 设置里配置的图像模型（capability === 'image'），供 Images 模式选择
+  const [imageModels, setImageModels] = useState<Array<{ value: string; label: string }>>([]);
+  // Images 模式下选中的图像模型
+  const [imageModel, setImageModel] = useState('');
+  // Images 模式下的画幅比例，默认 9:16
+  const [aspectRatio, setAspectRatio] = useState('9:16');
+  // Images 模式是否正在生成
+  const [imageGenerating, setImageGenerating] = useState(false);
+  // 画幅比例选项（与服务端 imagen 支持的比例一致）
+  const ASPECT_RATIOS = ['1:1', '3:4', '4:3', '9:16', '16:9'];
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   // 前插旧消息时用于保持滚动位置：记录加载前的 scrollHeight 和“本次是前插”标志
@@ -472,11 +484,59 @@ const ChatArea: React.FC<ChatAreaProps> = ({
       return;
     }
 
+    // Images 模式：走文生图，不走聊天
+    if (imageMode) {
+      void handleGenerateImage(content);
+      return;
+    }
+
     // sendMessage in App.tsx will handle creating conversation if needed
     onSendMessage(content, imagePreview || undefined);
     setInputValue('');
     setImagePreview(null);
     setHistoryIndex(-1);
+  };
+
+  // handleGenerateImage 在 Images 模式下调用文生图接口，带上选中的模型和画幅比例，
+  // 结果作为图片消息插入对话（复用 onSendMessage）。
+  const handleGenerateImage = async (promptText: string) => {
+    const text = promptText.trim();
+    if (!text || imageGenerating) return;
+    if (!imageModel) {
+      alert('请先在「设置 → 模型管理 → Gemini」添加图像模型（如 imagen 系列），再使用图片生成。');
+      return;
+    }
+    setImageGenerating(true);
+    try {
+      const response = await apiFetch(api('api/image/generate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: text,
+          agentType: selectedAgent,
+          model: imageModel,
+          aspectRatio,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        alert(result?.message || '生成失败，请重试');
+        return;
+      }
+      const data = extractData(result);
+      const imageUrl = data?.image;
+      if (!imageUrl) {
+        alert('未返回图片，请重试');
+        return;
+      }
+      onSendMessage(`🎨 已生成图片：${text}`, imageUrl);
+      setInputValue('');
+      setHistoryIndex(-1);
+    } catch (err: any) {
+      alert(err?.message || '网络错误，请重试');
+    } finally {
+      setImageGenerating(false);
+    }
   };
 
   const handleKeyPress = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -648,9 +708,14 @@ const ChatArea: React.FC<ChatAreaProps> = ({
       const result = await response.json();
       const data = extractData(result);
       const all = Array.isArray(data) ? data : [];
-      // 聊天下拉只展示聊天模型；图像模型（capability === 'image'）只在 Tools → AI 生成图片 使用
+      // 聊天下拉只展示聊天模型；图像模型（capability === 'image'）用于 Images 模式
       const models = all.filter((m: any) => m.capability !== 'image');
       setAvailableModels(models.map((m: any) => ({ value: m.model_value, label: m.model_label })));
+      // 提取图像模型，供 Images 模式的模型下拉使用
+      const imgModels = all.filter((m: any) => m.capability === 'image').map((m: any) => ({ value: m.model_value, label: m.model_label }));
+      setImageModels(imgModels);
+      // 选中项兜底：当前选中的图像模型已不在列表时，回退到第一个
+      setImageModel((prev) => (imgModels.some((m: { value: string }) => m.value === prev) ? prev : imgModels[0]?.value || ''));
       // 记录全部模型（含图像）的能力类型，供发送前兜底判断
       const caps: Record<string, string> = {};
       const vis: Record<string, boolean> = {};
@@ -870,7 +935,7 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                       <ImageToolsMenu
                         onGenerate={() => {
                           setShowToolsMenu(false);
-                          setImageTool('generate');
+                          setImageMode(true);
                         }}
                         onEdit={() => {
                           setShowToolsMenu(false);
@@ -1069,7 +1134,7 @@ const ChatArea: React.FC<ChatAreaProps> = ({
             <textarea
               ref={inputRef}
               className="message-input"
-              placeholder="输入消息，开始和 IFixAI 对话…"
+              placeholder={imageMode ? '描述你想生成的画面，例如：夕阳下的海边小屋，水彩风格' : '输入消息，开始和 IFixAI 对话…'}
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyPress={handleKeyPress}
@@ -1095,6 +1160,38 @@ const ChatArea: React.FC<ChatAreaProps> = ({
               </div>
             )}
           </div>
+          {imageMode && (
+            <div className="image-mode-bar">
+              <button
+                type="button"
+                className="image-mode-close"
+                onClick={() => setImageMode(false)}
+                aria-label="退出图片生成"
+                title="退出图片生成"
+              >
+                ×
+              </button>
+              <span className="image-mode-tag">
+                <span className="image-mode-tag-icon">🎨</span> Images
+              </span>
+              <div className="image-mode-control">
+                <Select
+                  value={imageModel}
+                  options={imageModels.length > 0 ? imageModels : [{ value: '', label: '未配置图像模型' }]}
+                  onChange={(v) => setImageModel(v)}
+                  ariaLabel="选择图像模型"
+                />
+              </div>
+              <div className="image-mode-control image-mode-ratio">
+                <Select
+                  value={aspectRatio}
+                  options={ASPECT_RATIOS.map((r) => ({ value: r, label: r }))}
+                  onChange={(v) => setAspectRatio(v)}
+                  ariaLabel="画幅比例"
+                />
+              </div>
+            </div>
+          )}
           <div className="input-toolbar">
             <div className="input-toolbar-left">
               <div className="attach-button-wrapper" ref={attachMenuRef}>
@@ -1167,7 +1264,7 @@ const ChatArea: React.FC<ChatAreaProps> = ({
                   <ImageToolsMenu
                     onGenerate={() => {
                       setShowToolsMenu(false);
-                      setImageTool('generate');
+                      setImageMode(true);
                     }}
                     onEdit={() => {
                       setShowToolsMenu(false);

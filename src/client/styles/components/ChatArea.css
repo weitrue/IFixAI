@@ -1073,24 +1073,20 @@
   background: transparent;
   color: var(--text-primary);
   min-height: 24px;
-  max-height: 200px;
+  /* 高度上限与 JS（INPUT_MAX_HEIGHT=140）一致，超过则框内滚动 */
+  max-height: 140px;
   resize: none;
   box-sizing: border-box;
   line-height: 1.5;
   font-family: inherit;
-  overflow: hidden;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-.input-box .message-input::-webkit-scrollbar {
-  display: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .empty-content .input-box .message-input {
   font-size: 16px;
   color: var(--text-primary);
-  overflow: hidden;
+  overflow-y: auto;
 }
 
 .empty-content .input-box .message-input {
@@ -2561,4 +2557,62 @@
 @keyframes msg-hint-in {
   from { opacity: 0; }
   to { opacity: 1; }
+}
+
+/* Images 模式工具条：输入区上方的文生图控制栏（模型 + 画幅比例） */
+.image-mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--bg-secondary);
+}
+.image-mode-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 50%;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.image-mode-close:hover {
+  background: var(--primary-light);
+  color: var(--primary-color);
+}
+.image-mode-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+}
+.image-mode-control {
+  width: 180px;
+}
+.image-mode-ratio {
+  width: 110px;
+}
+@media (max-width: 768px) {
+  .image-mode-bar {
+    flex-wrap: wrap;
+  }
+  .image-mode-control {
+    width: 140px;
+  }
+  .image-mode-ratio {
+    width: 90px;
+  }
 }
