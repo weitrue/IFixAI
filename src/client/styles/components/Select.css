@@ -1,0 +1,120 @@
+/* 自定义下拉选择器：替代原生 <select>，样式与 .form-input 对齐，浮层可完全定制 */
+.ui-select {
+  position: relative;
+  width: 100%;
+}
+
+/* 收起态：外观对齐 .form-input（圆角、边框、内边距），右侧放箭头 */
+.ui-select-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  background: var(--bg-primary, #fff);
+  font-size: 14px;
+  color: var(--text-primary, #333);
+  cursor: pointer;
+  outline: none;
+  text-align: left;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.ui-select-trigger:hover {
+  border-color: var(--primary-color, #4a90e2);
+}
+
+/* 聚焦 / 展开态：主题色边框 + 柔和聚焦环 */
+.ui-select-trigger:focus-visible,
+.ui-select-trigger.open {
+  border-color: var(--primary-color, #4a90e2);
+  box-shadow: 0 0 0 3px var(--primary-light, rgba(74, 144, 226, 0.15));
+}
+
+.ui-select-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-select-arrow {
+  flex: none;
+  color: var(--text-tertiary, #999);
+  transition: transform 0.2s;
+}
+
+.ui-select-trigger.open .ui-select-arrow {
+  transform: rotate(180deg);
+}
+
+/* 展开浮层 */
+.ui-select-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 50;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  background: var(--bg-primary, #fff);
+  border: 1px solid var(--border-color, #e5e5e5);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.12));
+  max-height: 260px;
+  overflow-y: auto;
+  animation: ui-select-pop 0.12s ease-out;
+}
+
+@keyframes ui-select-pop {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.ui-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--text-primary, #333);
+  cursor: pointer;
+}
+
+/* 鼠标悬停 / 键盘高亮：主题浅色底，不用刺眼的系统蓝 */
+.ui-select-option.active {
+  background: var(--primary-light, rgba(74, 144, 226, 0.12));
+}
+
+/* 当前选中项：主题色文字 + 右侧打勾 */
+.ui-select-option.selected {
+  color: var(--primary-color, #4a90e2);
+  font-weight: 600;
+}
+
+.ui-select-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-select-check {
+  flex: none;
+  color: var(--primary-color, #4a90e2);
+}
+
+@media (max-width: 768px) {
+  .ui-select-trigger {
+    padding: 10px 12px;
+  }
+}

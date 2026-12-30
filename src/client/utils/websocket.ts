@@ -14,6 +14,7 @@ export interface WebSocketResponse {
   type: 'connected' | 'ack' | 'start' | 'chunk' | 'done' | 'error' | 'pong';
   content?: string;
   messageId?: string;
+  agentType?: string; // done 消息里的本次回复所用提供方
   error?: string;
   done?: boolean;
   message?: string;

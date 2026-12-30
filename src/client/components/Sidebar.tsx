@@ -6,6 +6,7 @@ interface SidebarProps {
   conversations: Conversation[];
   currentConversation: Conversation | null;
   onNewConversation: (agentType: AgentType) => void;
+  defaultAgent?: AgentType; // 发起新对话时使用的提供方（默认用当前选中的）
   onSelectConversation: (conversation: Conversation) => void;
   onDeleteConversation: (id: string) => void;
   onOpenSettings: () => void;
@@ -23,6 +24,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   conversations,
   currentConversation,
   onNewConversation,
+  defaultAgent,
   onSelectConversation,
   onDeleteConversation,
   onOpenSettings,
@@ -36,8 +38,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   onGoHome,
 }) => {
   const handleNewConversation = () => {
-    // 新会话默认使用 DeepSeek
-    onNewConversation(DEFAULT_AGENT);
+    // 新会话使用当前选中的提供方；未指定时退回默认
+    onNewConversation(defaultAgent || DEFAULT_AGENT);
   };
 
   // 按「今天 / 昨天 / 更早」把会话分组，组内按更新时间倒序

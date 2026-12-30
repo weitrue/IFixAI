@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
-import { AgentType, Conversation, Message } from '../types';
+import { AGENT_ORDER, AgentType, Conversation, Message } from '../types';
 import MarkdownRenderer from './MarkdownRenderer';
 import { api, apiFetch } from '../utils/api';
 import { extractData } from '../utils/response';
@@ -172,6 +172,8 @@ const AGENT_LABELS: Record<string, string> = {
   gpt: 'GPT',
   cursor: 'Cursor',
   deepseek: 'DeepSeek',
+  aion: 'Aion Labs',
+  cohere: 'Cohere',
 };
 
 // 品牌标识图标（渐变 ✦），AI 消息头像和欢迎语共用
@@ -199,7 +201,8 @@ const MessageItem: React.FC<{
   formatTime: (t: number) => string;
   onRegenerate?: () => void;
   onEditResend?: (id: string, content: string) => void;
-}> = ({ message, agentLabel, isLastAssistant, isStreaming, formatTime, onRegenerate, onEditResend }) => {
+  onResend?: (content: string) => void;
+}> = ({ message, agentLabel, isLastAssistant, isStreaming, formatTime, onRegenerate, onEditResend, onResend }) => {
   const isUser = message.role === 'user';
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -208,6 +211,16 @@ const MessageItem: React.FC<{
   // 该 AI 消息是否正在流式输出（最后一条 assistant 且全局处于流式中）
   const streaming = !isUser && isLastAssistant && isStreaming;
   const empty = !isUser && message.content.trim() === '';
+  // 思考超过 8 秒时显示“仍在生成”的安慰文案，缓解等待焦虑
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!(empty && streaming)) {
+      setSlow(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlow(true), 8000);
+    return () => clearTimeout(timer);
+  }, [empty, streaming]);
 
   const copy = async () => {
     try {
@@ -261,10 +274,13 @@ const MessageItem: React.FC<{
           <div className={`msg-bubble ${isUser ? 'user' : 'assistant'}`}>
             {message.image_url && <img src={message.image_url} alt="附件" className="msg-image" />}
             {empty && streaming ? (
-              <div className="msg-typing" aria-label="正在输入">
-                <span></span>
-                <span></span>
-                <span></span>
+              <div className="msg-thinking" aria-label="正在思考">
+                <div className="msg-typing">
+                  <span></span>
+                  <span></span>
+                  <span></span>
+                </div>
+                {slow && <div className="msg-thinking-hint">仍在生成，网络较慢…</div>}
               </div>
             ) : (
               <div className="msg-text">
@@ -282,6 +298,11 @@ const MessageItem: React.FC<{
             {isUser && onEditResend && (
               <button type="button" className="msg-action" onClick={() => setEditing(true)} title="编辑并重新发送">
                 编辑
+              </button>
+            )}
+            {isUser && onResend && (
+              <button type="button" className="msg-action" onClick={() => onResend(message.content)} title="再次发送这条消息">
+                重发
               </button>
             )}
             {!isUser && isLastAssistant && onRegenerate && !streaming && (
@@ -309,6 +330,7 @@ interface ChatAreaProps {
   onSendMessage: (content: string, imageUrl?: string) => void;
   onRegenerate?: () => void;
   onEditResend?: (messageId: string, newContent: string) => void;
+  onResend?: (content: string) => void;
   onAgentChange: (agent: AgentType) => void;
   onModelChange: (model: string) => void;
   onCreateConversation: (agentType: AgentType, model?: string) => void;
@@ -330,6 +352,7 @@ const ChatArea: React.FC<ChatAreaProps> = ({
   onSendMessage,
   onRegenerate,
   onEditResend,
+  onResend,
   onAgentChange,
   onModelChange,
   onCreateConversation,
@@ -339,6 +362,8 @@ const ChatArea: React.FC<ChatAreaProps> = ({
   onOpenToolbox,
 }) => {
   const [inputValue, setInputValue] = useState('');
+  // 输入框按 ↑/↓ 翻历史用户消息的游标：-1 表示未在浏览历史
+  const [historyIndex, setHistoryIndex] = useState(-1);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
@@ -355,9 +380,17 @@ const ChatArea: React.FC<ChatAreaProps> = ({
 
   // 当前选中的模型是否原生支持文生图/改图（以当前模型为准，不考虑服务端降级）。
   // 切到不支持的模型（如 deepseek）时，Tools 里的图像入口不渲染，并关闭已打开的弹窗。
+  const [availableModels, setAvailableModels] = useState<Array<{ value: string; label: string }>>([]);
+  // 记录当前提供方每个模型的能力类型（value -> 'chat' | 'image'），用于发送前兜底拦截图像模型
+  const [modelCapabilities, setModelCapabilities] = useState<Record<string, string>>({});
+  // 记录每个模型是否支持识图（value -> boolean），用于判断聊天里能否发图
+  const [modelVisions, setModelVisions] = useState<Record<string, boolean>>({});
+
   const canUseImageTools = IMAGE_GEN_AGENTS.includes(selectedAgent);
-  // 当前模型是否支持在聊天里看图；不支持则禁止上传图片附件
-  const canSendImage = VISION_AGENTS.includes(selectedAgent);
+  // 当前模型是否支持在聊天里看图：优先看模型自身的 vision 标记；
+  // 没有标记（老数据/未配置）时回退到按提供方的旧白名单，保持原有行为不被破坏。
+  const visionModel = selectedModel || conversation?.model || availableModels[0]?.value || '';
+  const canSendImage = modelVisions[visionModel] === true || VISION_AGENTS.includes(selectedAgent);
   useEffect(() => {
     if (!canUseImageTools) {
       setImageTool(null);
@@ -419,16 +452,48 @@ const ChatArea: React.FC<ChatAreaProps> = ({
     const content = inputValue.trim();
     if (!content && !imagePreview) return;
 
+    // 兜底：当前模型是图像生成模型时不能用于聊天，给出友好提示并拦截
+    const effectiveModel = selectedModel || conversation?.model || availableModels[0]?.value || '';
+    if (modelCapabilities[effectiveModel] === 'image') {
+      alert('当前选中的是图像生成模型，不能用于聊天。请在上方切换到聊天模型，或到 Tools → AI 生成图片 使用它。');
+      return;
+    }
+
     // sendMessage in App.tsx will handle creating conversation if needed
     onSendMessage(content, imagePreview || undefined);
     setInputValue('');
     setImagePreview(null);
+    setHistoryIndex(-1);
   };
 
   const handleKeyPress = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSend();
+      return;
+    }
+    // ↑/↓ 翻阅本会话发过的用户消息，填回输入框（可编辑后再发）
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const history = messages.filter((m) => m.role === 'user').map((m) => m.content).reverse(); // [0] 最新
+      if (history.length === 0) return;
+      // 仅在输入框为空或已在浏览历史时接管 ↑，避免干扰正常多行编辑
+      if (e.key === 'ArrowUp' && historyIndex === -1 && inputValue.trim() !== '') return;
+
+      e.preventDefault();
+      if (e.key === 'ArrowUp') {
+        const next = Math.min(historyIndex + 1, history.length - 1);
+        setHistoryIndex(next);
+        setInputValue(history[next]);
+      } else {
+        const next = historyIndex - 1;
+        if (next < 0) {
+          setHistoryIndex(-1);
+          setInputValue('');
+        } else {
+          setHistoryIndex(next);
+          setInputValue(history[next]);
+        }
+      }
     }
   };
 
@@ -560,8 +625,6 @@ const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
-  const [availableModels, setAvailableModels] = useState<Array<{ value: string; label: string }>>([]);
-
   useEffect(() => {
     loadModels();
   }, [selectedAgent, conversation?.id]);
@@ -571,24 +634,35 @@ const ChatArea: React.FC<ChatAreaProps> = ({
       const response = await apiFetch(api(`api/models/${selectedAgent}`));
       const result = await response.json();
       const data = extractData(result);
-      const models = Array.isArray(data) ? data : [];
+      const all = Array.isArray(data) ? data : [];
+      // 聊天下拉只展示聊天模型；图像模型（capability === 'image'）只在 Tools → AI 生成图片 使用
+      const models = all.filter((m: any) => m.capability !== 'image');
       setAvailableModels(models.map((m: any) => ({ value: m.model_value, label: m.model_label })));
+      // 记录全部模型（含图像）的能力类型，供发送前兜底判断
+      const caps: Record<string, string> = {};
+      const vis: Record<string, boolean> = {};
+      all.forEach((m: any) => {
+        caps[m.model_value] = m.capability || 'chat';
+        vis[m.model_value] = !!m.vision;
+      });
+      setModelCapabilities(caps);
+      setModelVisions(vis);
 
-      // Set model based on conversation or default
-      if (data.length > 0) {
+      // Set model based on conversation or default（只在聊天模型范围内选择）
+      if (models.length > 0) {
         if (conversation?.model) {
           // Use conversation's model if it exists and is valid
-          const modelExists = data.some((m: any) => m.model_value === conversation.model);
+          const modelExists = models.some((m: any) => m.model_value === conversation.model);
           if (modelExists) {
             onModelChange(conversation.model);
           } else {
             // If conversation model is invalid, use default
-            const defaultModel = data.find((m: any) => m.is_default === 1) || data[0];
+            const defaultModel = models.find((m: any) => m.is_default === 1) || models[0];
             onModelChange(defaultModel.model_value);
           }
         } else if (!selectedModel) {
           // No conversation and no selected model, use default
-          const defaultModel = data.find((m: any) => m.is_default === 1) || data[0];
+          const defaultModel = models.find((m: any) => m.is_default === 1) || models[0];
           onModelChange(defaultModel.model_value);
         }
       }
@@ -615,7 +689,9 @@ const ChatArea: React.FC<ChatAreaProps> = ({
       const response = await apiFetch(api(`api/models/${newAgent}`));
       const result = await response.json();
       const data = extractData(result);
-      const models = Array.isArray(data) ? data : [];
+      const all = Array.isArray(data) ? data : [];
+      // 切换提供方时，默认模型只在聊天模型里选
+      const models = all.filter((m: any) => m.capability !== 'image');
       if (models.length > 0) {
         const defaultModel = models.find((m: any) => m.is_default === 1) || models[0];
         onModelChange(defaultModel.model_value);
@@ -918,12 +994,11 @@ const ChatArea: React.FC<ChatAreaProps> = ({
             onChange={(e) => handleAgentChange(e.target.value as AgentType)}
             className="agent-select"
           >
-            <option value="deepseek">DeepSeek</option>
-            <option value="cursor">Cursor</option>
-            <option value="gemini">Gemini</option>
-            <option value="claude">Claude</option>
-            <option value="qwen">Qwen</option>
-            <option value="gpt">GPT</option>
+            {AGENT_ORDER.map((agent) => (
+              <option key={agent} value={agent}>
+                {AGENT_LABELS[agent] || agent}
+              </option>
+            ))}
           </select>
           {availableModels.length > 0 && (
             <select
@@ -971,12 +1046,13 @@ const ChatArea: React.FC<ChatAreaProps> = ({
             <MessageItem
               key={message.id}
               message={message}
-              agentLabel={AGENT_LABELS[conversation?.agent_type || selectedAgent] || 'AI'}
+              agentLabel={message.agent_type ? (AGENT_LABELS[message.agent_type] || 'AI') : 'IFixAI'}
               isLastAssistant={isLastAssistant}
               isStreaming={isStreaming}
               formatTime={formatTime}
               onRegenerate={onRegenerate}
               onEditResend={onEditResend}
+              onResend={onResend}
             />
           );
         })}

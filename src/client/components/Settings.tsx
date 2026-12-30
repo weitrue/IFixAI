@@ -3,7 +3,14 @@ import { AGENT_ORDER, AgentType, ApiKey, DEFAULT_AGENT } from '../types';
 import { api, apiBase, apiFetch } from '../utils/api';
 import { LOCAL_SERVER_LABEL, ProbeLine, SERVER_PRESETS, getServerConfig, normalizeServerUrl, probeServer, setServerConfig } from '../utils/server-config';
 import { extractData } from '../utils/response';
+import Select from './Select';
 import '../styles/components/Settings.css';
+
+// 模型类型下拉选项（聊天模型 / 图像模型），两处表单共用
+const CAPABILITY_OPTIONS: { value: 'chat' | 'image'; label: string }[] = [
+  { value: 'chat', label: '聊天模型' },
+  { value: 'image', label: '图像模型' },
+];
 
 interface SettingsProps {
   onClose: () => void;
@@ -14,10 +21,79 @@ interface AgentModel {
   agent_type: AgentType;
   model_value: string;
   model_label: string;
+  capability?: 'chat' | 'image';
+  vision?: boolean;
   is_default: number;
   is_active: number;
   display_order: number;
   created_at: number;
+}
+
+// baseUrlRule 描述某提供方 base URL 的填写规则：
+//   placeholder 默认地址示例；hint 填写说明；suffix 服务端会自动拼接的路径后缀（用于预览完整链接）；
+//   hostOnly 为 true 表示只接受主机名（Gemini），不展示路径后缀。
+interface BaseUrlRule {
+  placeholder: string;
+  hint: string;
+  suffix: string;
+  hostOnly?: boolean;
+}
+
+const BASE_URL_RULES: Record<AgentType, BaseUrlRule> = {
+  deepseek: {
+    placeholder: 'https://api.deepseek.com',
+    hint: '填到域名即可，服务端会自动补上 /chat/completions。留空使用默认地址。',
+    suffix: '/chat/completions',
+  },
+  qwen: {
+    placeholder: 'https://xxx.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    hint: '填阿里云百炼「兼容模式」地址（通常以 /compatible-mode/v1 结尾），服务端会自动补上 /chat/completions。留空使用默认地址。',
+    suffix: '/chat/completions',
+  },
+  cursor: {
+    placeholder: 'https://api.cursor.com',
+    hint: '填到域名即可，服务端会自动补上 /v1/chat/completions。留空使用默认地址。',
+    suffix: '/v1/chat/completions',
+  },
+  gpt: {
+    placeholder: 'https://api.openai.com/v1',
+    hint: '填 OpenAI 兼容地址，需自带 /v1；SDK 会在其后请求 /chat/completions。留空使用默认地址。',
+    suffix: '/chat/completions',
+  },
+  claude: {
+    placeholder: 'https://api.anthropic.com',
+    hint: '填到域名即可，服务端会自动补上 /v1/messages。留空使用默认地址。',
+    suffix: '/v1/messages',
+  },
+  gemini: {
+    placeholder: 'generativelanguage.googleapis.com',
+    hint: '只填主机名（不含 http:// 和路径），作为 SDK 的 endpoint。留空使用默认地址。',
+    suffix: '',
+    hostOnly: true,
+  },
+  aion: {
+    placeholder: 'https://api.aionlabs.ai/v1',
+    hint: 'OpenAI 兼容地址，需自带 /v1；服务端会在其后请求 /chat/completions。留空使用默认地址。',
+    suffix: '/chat/completions',
+  },
+  cohere: {
+    placeholder: 'https://api.cohere.ai/compatibility/v1',
+    hint: 'Cohere 的 OpenAI 兼容地址（含 /compatibility/v1）；服务端会在其后请求 /chat/completions。留空使用默认地址。',
+    suffix: '/chat/completions',
+  },
+};
+
+// baseUrlPreview 根据规则拼出「实际请求地址」预览；输入为空时返回空串（表示用默认）。
+function baseUrlPreview(agent: AgentType, value: string): string {
+  const v = value.trim();
+  if (!v) return '';
+  const rule = BASE_URL_RULES[agent];
+  if (rule.hostOnly) {
+    // 只保留主机名：去掉协议和路径
+    const host = v.replace(/^https?:\/\//, '').split('/')[0];
+    return host;
+  }
+  return v.replace(/\/+$/, '') + rule.suffix;
 }
 
 const Settings: React.FC<SettingsProps> = ({ onClose }) => {
@@ -28,10 +104,27 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
   const [newApiKey, setNewApiKey] = useState('');
+  // 正在编辑的 Key id 与编辑中的名称/新密钥（新密钥留空表示不修改）
+  const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
+  const [editKeyName, setEditKeyName] = useState('');
+  const [editKeyValue, setEditKeyValue] = useState('');
+  // 已点击"显示"的 Key 明文（id -> 明文），用于显示和复制
+  const [revealedKeys, setRevealedKeys] = useState<Record<string, string>>({});
+  // 当前提供方已保存的 base URL（输入框内容）与保存状态提示
+  const [baseUrl, setBaseUrl] = useState('');
+  const [baseUrlSaving, setBaseUrlSaving] = useState(false);
+  const [baseUrlSaved, setBaseUrlSaved] = useState(false);
   const [showAddModelForm, setShowAddModelForm] = useState(false);
   const [newModelValue, setNewModelValue] = useState('');
   const [newModelLabel, setNewModelLabel] = useState('');
   const [newModelIsDefault, setNewModelIsDefault] = useState(false);
+  const [newModelCapability, setNewModelCapability] = useState<'chat' | 'image'>('chat');
+  const [newModelVision, setNewModelVision] = useState(false);
+  // 正在编辑的模型 id 及编辑值（显示名 / 类型 / 是否识图）
+  const [editingModelId, setEditingModelId] = useState<string | null>(null);
+  const [editModelLabel, setEditModelLabel] = useState('');
+  const [editModelCapability, setEditModelCapability] = useState<'chat' | 'image'>('chat');
+  const [editModelVision, setEditModelVision] = useState(false);
   const [serverUrl, setServerUrl] = useState(() => getServerConfig().baseUrl);
   const [serverToken, setServerToken] = useState(() => getServerConfig().token);
   const [showToken, setShowToken] = useState(false);
@@ -40,6 +133,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   useEffect(() => {
     if (activeTab === 'api-keys') {
       loadApiKeys();
+      loadBaseUrl();
     } else if (activeTab === 'models') {
       loadModels();
     }
@@ -53,6 +147,40 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
       setApiKeys(Array.isArray(data) ? data : []);
     } catch (error) {
       console.error('Failed to load API keys:', error);
+    }
+  };
+
+  const loadBaseUrl = async () => {
+    setBaseUrlSaved(false);
+    try {
+      const response = await apiFetch(api(`api/settings/base-url/${selectedAgent}`));
+      const result = await response.json();
+      const data = extractData(result);
+      setBaseUrl((data && typeof data.baseUrl === 'string') ? data.baseUrl : '');
+    } catch (error) {
+      console.error('Failed to load base url:', error);
+      setBaseUrl('');
+    }
+  };
+
+  const saveBaseUrl = async () => {
+    setBaseUrlSaving(true);
+    setBaseUrlSaved(false);
+    try {
+      const response = await apiFetch(api(`api/settings/base-url/${selectedAgent}`), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseUrl: baseUrl.trim() }),
+      });
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.message || error.error || 'Failed to save base url');
+      }
+      setBaseUrlSaved(true);
+    } catch (error: any) {
+      alert(`保存失败: ${error.message}`);
+    } finally {
+      setBaseUrlSaving(false);
     }
   };
 
@@ -127,6 +255,93 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     }
   };
 
+  // 进入编辑：预填名称，密钥留空（留空保存表示不修改）
+  const startEditKey = (id: string, keyName: string) => {
+    setEditingKeyId(id);
+    setEditKeyName(keyName);
+    setEditKeyValue('');
+  };
+
+  const cancelEditKey = () => {
+    setEditingKeyId(null);
+    setEditKeyName('');
+    setEditKeyValue('');
+  };
+
+  const saveEditKey = async (id: string) => {
+    if (!editKeyName.trim()) {
+      alert('请输入密钥名称');
+      return;
+    }
+    try {
+      const body: Record<string, string> = { keyName: editKeyName.trim() };
+      if (editKeyValue.trim()) body.apiKey = editKeyValue.trim();
+      const response = await apiFetch(api(`api/settings/api-keys/${id}`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.message || error.error || '保存失败');
+      }
+      // 若改了密钥，清掉已显示的旧明文缓存
+      if (editKeyValue.trim()) {
+        setRevealedKeys((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }
+      cancelEditKey();
+      loadApiKeys();
+    } catch (error: any) {
+      alert(`保存失败: ${error.message}`);
+    }
+  };
+
+  // 拉取并缓存某把 Key 的明文；已缓存则直接返回
+  const fetchKeyValue = async (id: string): Promise<string | null> => {
+    if (revealedKeys[id] !== undefined) return revealedKeys[id];
+    try {
+      const response = await apiFetch(api(`api/settings/api-key-reveal/${id}`));
+      const result = await response.json();
+      const data = extractData(result);
+      const value = data && typeof data.apiKey === 'string' ? data.apiKey : '';
+      setRevealedKeys((prev) => ({ ...prev, [id]: value }));
+      return value;
+    } catch (error) {
+      console.error('Failed to reveal key:', error);
+      return null;
+    }
+  };
+
+  const toggleRevealKey = async (id: string) => {
+    if (revealedKeys[id] !== undefined) {
+      // 已显示则隐藏
+      setRevealedKeys((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      return;
+    }
+    await fetchKeyValue(id);
+  };
+
+  const copyKey = async (id: string) => {
+    const value = await fetchKeyValue(id);
+    if (!value) {
+      alert('获取密钥失败');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      alert('复制失败，请手动复制');
+    }
+  };
+
   const handleAddModel = async () => {
     if (!newModelValue.trim() || !newModelLabel.trim()) {
       alert('请输入模型值和显示名称');
@@ -141,6 +356,8 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
           agentType: selectedAgent,
           modelValue: newModelValue,
           modelLabel: newModelLabel,
+          capability: newModelCapability,
+          vision: newModelVision,
           isDefault: newModelIsDefault,
           displayOrder: models.length,
         }),
@@ -153,6 +370,8 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
       setNewModelValue('');
       setNewModelLabel('');
+      setNewModelCapability('chat');
+      setNewModelVision(false);
       setNewModelIsDefault(false);
       setShowAddModelForm(false);
       loadModels();
@@ -204,6 +423,47 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     }
   };
 
+  const startEditModel = (model: AgentModel) => {
+    setEditingModelId(model.id);
+    setEditModelLabel(model.model_label);
+    setEditModelCapability(model.capability === 'image' ? 'image' : 'chat');
+    setEditModelVision(!!model.vision);
+  };
+
+  const cancelEditModel = () => {
+    setEditingModelId(null);
+    setEditModelLabel('');
+    setEditModelCapability('chat');
+    setEditModelVision(false);
+  };
+
+  const saveEditModel = async (id: string) => {
+    if (!editModelLabel.trim()) {
+      alert('请输入显示名称');
+      return;
+    }
+    try {
+      const response = await apiFetch(api(`api/models/${id}`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelLabel: editModelLabel.trim(),
+          capability: editModelCapability,
+          // 图像模型没有识图概念，统一按 false 保存
+          vision: editModelCapability === 'chat' ? editModelVision : false,
+        }),
+      });
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.message || error.error || '保存失败');
+      }
+      cancelEditModel();
+      loadModels();
+    } catch (error: any) {
+      alert(`保存失败: ${error.message}`);
+    }
+  };
+
   const testConnection = async () => {
     setProbe({ testing: true, lines: [] });
     const result = await probeServer(serverUrl, serverToken.trim());
@@ -227,6 +487,8 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     gpt: 'GPT',
     cursor: 'Cursor',
     deepseek: 'DeepSeek',
+    aion: 'Aion Labs',
+    cohere: 'Cohere',
   };
 
   return (
@@ -280,35 +542,108 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
               ))}
             </div>
 
+            <div className="base-url-config">
+              <label className="base-url-label" htmlFor="base-url-input">
+                接口地址（Base URL）
+              </label>
+              <div className="base-url-row">
+                <input
+                  id="base-url-input"
+                  type="text"
+                  className="form-input"
+                  placeholder={BASE_URL_RULES[selectedAgent].placeholder}
+                  value={baseUrl}
+                  spellCheck={false}
+                  autoComplete="off"
+                  onChange={(e) => {
+                    setBaseUrl(e.target.value);
+                    setBaseUrlSaved(false);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="save-button"
+                  disabled={baseUrlSaving}
+                  onClick={saveBaseUrl}
+                >
+                  {baseUrlSaving ? '保存中…' : baseUrlSaved ? '已保存' : '保存'}
+                </button>
+              </div>
+              <p className="base-url-hint">{BASE_URL_RULES[selectedAgent].hint}</p>
+              <p className="base-url-preview">
+                实际请求地址：
+                <code>
+                  {baseUrl.trim()
+                    ? baseUrlPreview(selectedAgent, baseUrl)
+                    : `默认（${BASE_URL_RULES[selectedAgent].placeholder}${BASE_URL_RULES[selectedAgent].suffix}）`}
+                </code>
+              </p>
+            </div>
+
             <div className="api-keys-list">
               {apiKeys.map((key) => (
                 <div key={key.id} className="api-key-item">
-                  <div className="api-key-info">
-                    <div className="api-key-name">{key.key_name}</div>
-                    <div className="api-key-meta">
-                      创建于 {new Date(key.created_at).toLocaleDateString('zh-CN')}
-                    </div>
-                  </div>
-                  <div className="api-key-actions">
-                    <label className="toggle-switch">
+                  {editingKeyId === key.id ? (
+                    <div className="add-key-form" style={{ width: '100%' }}>
                       <input
-                        type="checkbox"
-                        checked={key.is_active === 1}
-                        onChange={() => handleToggleActive(key.id, key.is_active)}
+                        type="text"
+                        placeholder="密钥名称"
+                        value={editKeyName}
+                        onChange={(e) => setEditKeyName(e.target.value)}
+                        className="form-input"
                       />
-                      <span className="toggle-slider"></span>
-                    </label>
-                    <button
-                      className="delete-key-button"
-                      onClick={() => handleDelete(key.id)}
-                      aria-label="删除"
-                    >
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <polyline points="3 6 5 6 21 6"></polyline>
-                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                      </svg>
-                    </button>
-                  </div>
+                      <input
+                        type="text"
+                        placeholder="新 API 密钥（留空表示不修改）"
+                        value={editKeyValue}
+                        onChange={(e) => setEditKeyValue(e.target.value)}
+                        className="form-input"
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                      <div className="form-actions">
+                        <button className="cancel-button" onClick={cancelEditKey}>取消</button>
+                        <button className="save-button" onClick={() => saveEditKey(key.id)}>保存</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="api-key-info">
+                        <div className="api-key-name">{key.key_name}</div>
+                        <div className="api-key-meta">
+                          创建于 {new Date(key.created_at).toLocaleDateString('zh-CN')}
+                        </div>
+                        {revealedKeys[key.id] !== undefined && (
+                          <div className="api-key-reveal"><code>{revealedKeys[key.id] || '（空）'}</code></div>
+                        )}
+                      </div>
+                      <div className="api-key-actions">
+                        <button className="text-action-button" onClick={() => toggleRevealKey(key.id)}>
+                          {revealedKeys[key.id] !== undefined ? '隐藏' : '显示'}
+                        </button>
+                        <button className="text-action-button" onClick={() => copyKey(key.id)}>复制</button>
+                        <button className="text-action-button" onClick={() => startEditKey(key.id, key.key_name)}>编辑</button>
+                        <label className="toggle-switch">
+                          <input
+                            type="checkbox"
+                            checked={key.is_active === 1}
+                            onChange={() => handleToggleActive(key.id, key.is_active)}
+                          />
+                          <span className="toggle-slider"></span>
+                        </label>
+                        <button
+                          className="delete-key-button"
+                          onClick={() => handleDelete(key.id)}
+                          aria-label="删除"
+                        >
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <polyline points="3 6 5 6 21 6"></polyline>
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                          </svg>
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               ))}
 
@@ -376,47 +711,91 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
             <div className="api-keys-list">
               {models.map((model) => (
                 <div key={model.id} className={`api-key-item ${model.is_active === 1 ? '' : 'inactive'}`}>
-                  <div className="api-key-info">
-                    <div className="api-key-name">
-                      {model.model_label}
-                      {model.is_default === 1 && (
-                        <span className="default-badge">默认</span>
-                      )}
-                      {model.is_active !== 1 && <span className="inactive-badge">已停用</span>}
-                    </div>
-                    <div className="api-key-meta">
-                      {model.model_value} • 创建于 {new Date(model.created_at).toLocaleDateString('zh-CN')}
-                    </div>
-                  </div>
-                  <div className="api-key-actions">
-                    {model.is_default === 0 && (
-                      <button
-                        className="set-default-button"
-                        onClick={() => handleSetDefaultModel(model.id)}
-                        title="设为默认"
-                      >
-                        设为默认
-                      </button>
-                    )}
-                    <label className="toggle-switch">
+                  {editingModelId === model.id ? (
+                    <div className="add-key-form" style={{ width: '100%' }}>
                       <input
-                        type="checkbox"
-                        checked={model.is_active === 1}
-                        onChange={() => handleToggleModelActive(model.id, model.is_active)}
+                        type="text"
+                        placeholder="显示名称"
+                        value={editModelLabel}
+                        onChange={(e) => setEditModelLabel(e.target.value)}
+                        className="form-input"
                       />
-                      <span className="toggle-slider"></span>
-                    </label>
-                    <button
-                      className="delete-key-button"
-                      onClick={() => handleDeleteModel(model.id)}
-                      aria-label="删除"
-                    >
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <polyline points="3 6 5 6 21 6"></polyline>
-                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                      </svg>
-                    </button>
-                  </div>
+                      <label className="model-capability-label">
+                        模型类型
+                        <Select
+                          value={editModelCapability}
+                          options={CAPABILITY_OPTIONS}
+                          onChange={setEditModelCapability}
+                          ariaLabel="模型类型"
+                        />
+                      </label>
+                      {editModelCapability === 'chat' && (
+                        <label className="checkbox-label">
+                          <input
+                            type="checkbox"
+                            checked={editModelVision}
+                            onChange={(e) => setEditModelVision(e.target.checked)}
+                          />
+                          <span>支持识图（聊天里可发图片）</span>
+                        </label>
+                      )}
+                      <div className="form-actions">
+                        <button className="cancel-button" onClick={cancelEditModel}>取消</button>
+                        <button className="save-button" onClick={() => saveEditModel(model.id)}>保存</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="api-key-info">
+                        <div className="api-key-name">
+                          {model.model_label}
+                          {model.capability === 'image' && (
+                            <span className="capability-badge">图像</span>
+                          )}
+                          {model.vision && (
+                            <span className="capability-badge">识图</span>
+                          )}
+                          {model.is_default === 1 && (
+                            <span className="default-badge">默认</span>
+                          )}
+                          {model.is_active !== 1 && <span className="inactive-badge">已停用</span>}
+                        </div>
+                        <div className="api-key-meta">
+                          {model.model_value} • 创建于 {new Date(model.created_at).toLocaleDateString('zh-CN')}
+                        </div>
+                      </div>
+                      <div className="api-key-actions">
+                        {model.is_default === 0 && (
+                          <button
+                            className="set-default-button"
+                            onClick={() => handleSetDefaultModel(model.id)}
+                            title="设为默认"
+                          >
+                            设为默认
+                          </button>
+                        )}
+                        <button className="text-action-button" onClick={() => startEditModel(model)}>编辑</button>
+                        <label className="toggle-switch">
+                          <input
+                            type="checkbox"
+                            checked={model.is_active === 1}
+                            onChange={() => handleToggleModelActive(model.id, model.is_active)}
+                          />
+                          <span className="toggle-slider"></span>
+                        </label>
+                        <button
+                          className="delete-key-button"
+                          onClick={() => handleDeleteModel(model.id)}
+                          aria-label="删除"
+                        >
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <polyline points="3 6 5 6 21 6"></polyline>
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                          </svg>
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               ))}
 
@@ -446,6 +825,28 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                     onChange={(e) => setNewModelLabel(e.target.value)}
                     className="form-input"
                   />
+                  <label className="model-capability-label">
+                    模型类型
+                    <Select
+                      value={newModelCapability}
+                      options={CAPABILITY_OPTIONS}
+                      onChange={setNewModelCapability}
+                      ariaLabel="模型类型"
+                    />
+                  </label>
+                  <p className="model-capability-hint">
+                    图像模型只能在聊天页的 Tools → AI 生成图片 使用，不会出现在聊天模型下拉里。
+                  </p>
+                  {newModelCapability === 'chat' && (
+                    <label className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={newModelVision}
+                        onChange={(e) => setNewModelVision(e.target.checked)}
+                      />
+                      <span>支持识图（聊天里可发图片）</span>
+                    </label>
+                  )}
                   <label className="checkbox-label">
                     <input
                       type="checkbox"
@@ -459,6 +860,8 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       setShowAddModelForm(false);
                       setNewModelValue('');
                       setNewModelLabel('');
+                      setNewModelCapability('chat');
+                      setNewModelVision(false);
                       setNewModelIsDefault(false);
                     }}>
                       取消

@@ -688,3 +688,94 @@
 .probe-result li.error {
   color: #b91c1c;
 }
+
+/* 接口地址（Base URL）配置区：位于 API 密钥列表上方，按提供方给出规则和完整链接预览 */
+.base-url-config {
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+}
+.base-url-label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.base-url-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.base-url-row .form-input {
+  flex: 1;
+}
+.base-url-hint {
+  margin: 8px 0 4px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.base-url-preview {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.base-url-preview code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-primary);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+/* 模型管理：添加表单的「模型类型」选择与说明 */
+.model-capability-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.model-capability-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+/* 模型列表里图像模型的类型小标 */
+.capability-badge {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* API 密钥行内的文字操作按钮：显示 / 复制 / 编辑 */
+.text-action-button {
+  padding: 2px 8px;
+  border: 1px solid var(--border-color, #d1d5db);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.text-action-button:hover {
+  background: var(--bg-secondary);
+}
+/* 显示出来的 Key 明文 */
+.api-key-reveal {
+  margin-top: 4px;
+}
+.api-key-reveal code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  font-size: 12px;
+  word-break: break-all;
+}

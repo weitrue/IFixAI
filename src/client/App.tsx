@@ -3,9 +3,23 @@ import Sidebar from './components/Sidebar';
 import ChatArea from './components/ChatArea';
 import Settings from './components/Settings';
 import Toolbox from './components/Toolbox';
-import { AgentType, Conversation, DEFAULT_AGENT, Message } from './types';
+import { AGENT_ORDER, AgentType, Conversation, DEFAULT_AGENT, Message } from './types';
 import { ChatWebSocket, WebSocketResponse } from './utils/websocket';
+import { ChatSSE } from './utils/chatSSE';
 import { api, apiFetch, UNAUTHORIZED_EVENT } from './utils/api';
+
+// 聊天通道：默认走 SSE，可通过 localStorage 切回 WebSocket 作为回退。
+// ChatSSE 与 ChatWebSocket 接口一致，App 里统一按此类型使用。
+type ChatChannel = ChatWebSocket | ChatSSE;
+
+// 读取通道偏好：localStorage 里 ifixai.chat.transport 为 'ws' 时用 WebSocket，否则默认 SSE。
+const useWebSocketTransport = (): boolean => {
+  try {
+    return localStorage.getItem('ifixai.chat.transport') === 'ws';
+  } catch {
+    return false;
+  }
+};
 import { extractData } from './utils/response';
 import './styles/App.css';
 
@@ -28,7 +42,7 @@ function App() {
   const [isMobile, setIsMobile] = useState(false);
   const [unauthorized, setUnauthorized] = useState(false);
   const [showSidebar, setShowSidebar] = useState(false);
-  const wsRef = useRef<ChatWebSocket | null>(null);
+  const wsRef = useRef<ChatChannel | null>(null);
   const currentAssistantMessageRef = useRef<Message | null>(null);
 
   // 服务端要求访问口令（或口令不正确）时显示提示条
@@ -96,6 +110,8 @@ function App() {
         setShowSettings(false);
         setShowToolbox(false);
         updateUrlPage(null);
+        // 默认选中第一个已配置启用 API Key 的提供方；都没配则保持默认
+        await applyDefaultAgentFromKeys();
       }
     };
 
@@ -154,6 +170,25 @@ function App() {
       console.error('Failed to load conversations:', error);
       setConversations([]);
       return [];
+    }
+  };
+
+  // 按 AGENT_ORDER 选中第一个“已配置且启用 API Key”的提供方；都没有则保持当前默认
+  const applyDefaultAgentFromKeys = async () => {
+    try {
+      const response = await apiFetch(api('api/settings/api-keys'));
+      const result = await response.json();
+      const data = extractData(result);
+      const keys = Array.isArray(data) ? data : [];
+      const configured = new Set(
+        keys.filter((k: any) => k.is_active === 1).map((k: any) => k.agent_type)
+      );
+      const preferred = AGENT_ORDER.find((agent) => configured.has(agent));
+      if (preferred) {
+        setSelectedAgent(preferred);
+      }
+    } catch (error) {
+      console.error('Failed to pick default agent:', error);
     }
   };
 
@@ -222,24 +257,25 @@ function App() {
   };
 
   const connectWebSocket = (conversationId: string) => {
-    // Disconnect existing connection
+    // 断开已有连接
     disconnectWebSocket();
 
-    // Create new WebSocket connection
-    const ws = new ChatWebSocket(
-      conversationId,
-      (response: WebSocketResponse) => {
-        handleWebSocketMessage(conversationId, response);
-      },
-      (error: Error) => {
-        console.error('WebSocket error:', error);
-        setConnectionStatus('disconnected');
-      }
-    );
+    // 根据偏好建立通道：默认 SSE，回退 WebSocket。两者接口一致。
+    const onMessage = (response: WebSocketResponse) => {
+      handleWebSocketMessage(conversationId, response);
+    };
+    const onError = (error: Error) => {
+      console.error('Chat channel error:', error);
+      setConnectionStatus('disconnected');
+    };
 
-    wsRef.current = ws;
-    ws.connect().catch((error) => {
-      console.error('Failed to connect WebSocket:', error);
+    const channel: ChatChannel = useWebSocketTransport()
+      ? new ChatWebSocket(conversationId, onMessage, onError)
+      : new ChatSSE(conversationId, onMessage, onError);
+
+    wsRef.current = channel;
+    channel.connect().catch((error) => {
+      console.error('Failed to connect chat channel:', error);
       setConnectionStatus('disconnected');
     });
   };
@@ -250,6 +286,22 @@ function App() {
       wsRef.current = null;
     }
     currentAssistantMessageRef.current = null;
+  };
+
+  // 发送后立刻插入一个“思考中”的助手占位（空内容），让等待期有可见反馈；
+  // 后续 WebSocket 的 start/chunk/done/error 会复用并更新这条占位。
+  const addAssistantPlaceholder = (conversationId: string) => {
+    setIsStreaming(true);
+    const placeholder: Message = {
+      id: `temp-${Date.now()}`,
+      conversation_id: conversationId,
+      role: 'assistant',
+      content: '',
+      agent_type: selectedAgent,
+      created_at: Date.now(),
+    };
+    currentAssistantMessageRef.current = placeholder;
+    setMessages((prev) => [...prev, placeholder]);
   };
 
   // conversationId 取自这条连接本身：回调是建立连接时创建的，读 currentConversation 可能拿到旧值
@@ -265,14 +317,15 @@ function App() {
         break;
 
       case 'start':
-        // Create assistant message placeholder
-        {
-          setIsStreaming(true);
+        // 占位消息在发送时已插入；这里只确保存在并进入流式态，避免重复新建
+        setIsStreaming(true);
+        if (!currentAssistantMessageRef.current) {
           const assistantMessage: Message = {
             id: `temp-${Date.now()}`,
             conversation_id: conversationId,
             role: 'assistant',
             content: '',
+            agent_type: selectedAgent,
             created_at: Date.now(),
           };
           currentAssistantMessageRef.current = assistantMessage;
@@ -298,7 +351,12 @@ function App() {
         currentAssistantMessageRef.current = null;
         if (current && response.messageId) {
           const tempId = current.id;
-          const finalMessage: Message = { ...current, id: response.messageId };
+          // 用服务端返回的 agentType 标注这条回复的来源，没有则沿用占位时的值
+          const finalMessage: Message = {
+            ...current,
+            id: response.messageId,
+            agent_type: response.agentType || current.agent_type,
+          };
           setMessages((prev) => prev.map((msg) => (msg.id === tempId ? finalMessage : msg)));
         }
         loadConversations(); // Refresh to update timestamp
@@ -309,15 +367,25 @@ function App() {
         console.error('WebSocket error:', response.error);
         {
           setIsStreaming(false);
-          const errorMessage: Message = {
-            id: `error-${Date.now()}`,
-            conversation_id: conversationId,
-            role: 'assistant',
-            content: `错误: ${response.error}`,
-            created_at: Date.now(),
-          };
-          setMessages((prev) => [...prev, errorMessage]);
+          const content = `错误: ${response.error}`;
+          const placeholder = currentAssistantMessageRef.current;
           currentAssistantMessageRef.current = null;
+          if (placeholder) {
+            // 把“思考中”占位替换成错误内容，而不是突兀地新增一条
+            const tempId = placeholder.id;
+            const errorMessage: Message = { ...placeholder, content, agent_type: selectedAgent };
+            setMessages((prev) => prev.map((msg) => (msg.id === tempId ? errorMessage : msg)));
+          } else {
+            const errorMessage: Message = {
+              id: `error-${Date.now()}`,
+              conversation_id: conversationId,
+              role: 'assistant',
+              content,
+              agent_type: selectedAgent,
+              created_at: Date.now(),
+            };
+            setMessages((prev) => [...prev, errorMessage]);
+          }
         }
         break;
     }
@@ -441,12 +509,14 @@ function App() {
           if (wsRef.current && wsRef.current.isConnected()) {
             const modelToUseForChat = selectedModel || newConversation.model || modelToUse;
             wsRef.current.sendChatMessage(content, selectedAgent, modelToUseForChat, undefined, imageUrl);
+            addAssistantPlaceholder(newConversation.id);
           } else {
             console.warn('WebSocket not connected yet, retrying...');
             setTimeout(() => {
               if (wsRef.current && wsRef.current.isConnected()) {
                 const modelToUseForChat = selectedModel || newConversation.model || modelToUse;
                 wsRef.current.sendChatMessage(content, selectedAgent, modelToUseForChat, undefined, imageUrl);
+                addAssistantPlaceholder(newConversation.id);
               }
             }, 1000);
           }
@@ -507,6 +577,8 @@ function App() {
         undefined,
         imageUrl
       );
+      // 立刻显示“思考中”占位，不等后端 start 事件
+      addAssistantPlaceholder(currentConversation.id);
     } else {
       // Fallback to HTTP if WebSocket is not connected
       console.warn('WebSocket not connected, using HTTP fallback');
@@ -546,6 +618,7 @@ function App() {
           conversation_id: currentConversation.id,
           role: 'assistant',
           content: data.message || '',
+          agent_type: selectedAgent, // 标注本次回复的提供方，供消息头显示
           created_at: Date.now(),
         };
 
@@ -558,6 +631,7 @@ function App() {
           conversation_id: currentConversation.id,
           role: 'assistant',
           content: `错误: ${error.message}`,
+          agent_type: selectedAgent, // 错误消息也标注当前提供方
           created_at: Date.now(),
         };
         setMessages([...base, userMessage, errorMessage]);
@@ -667,6 +741,7 @@ function App() {
         conversations={conversations}
         currentConversation={currentConversation}
         onNewConversation={createNewConversation}
+        defaultAgent={selectedAgent}
         onSelectConversation={selectConversation}
         onDeleteConversation={deleteConversation}
         onOpenSettings={() => {
@@ -715,6 +790,7 @@ function App() {
           onSendMessage={sendMessage}
           onRegenerate={regenerateMessage}
           onEditResend={editResendMessage}
+          onResend={(content) => sendMessage(content)}
           onAgentChange={setSelectedAgent}
           onModelChange={setSelectedModel}
           onCreateConversation={createNewConversation}
