@@ -140,6 +140,8 @@ export class ChatSSE {
     const payload = dataLines.join('\n');
     try {
       const data: WebSocketResponse = JSON.parse(payload);
+      // 调试：打印每帧到达前端的时间，与后端日志对照，判断缓冲发生在哪一端
+      console.log('[chatSSE] frame', data.type, (data.content || '').length, performance.now().toFixed(0));
       this.onMessage(data);
     } catch {
       // 非 JSON 数据帧，忽略
